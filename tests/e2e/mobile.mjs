@@ -84,6 +84,19 @@ await page.click('text=Show camera');
 await page.waitForTimeout(500);
 check('camera picture on request', await page.evaluate(() => document.querySelector('[data-mode]')?.dataset.mode) === 'wall');
 await shot('06-camera');
+// games on the phone: the big start button at the top of the sheet, sound unlocked by that tap
+await page.click('.tabs button:has-text("Games")');
+await page.waitForSelector('.game-action button');
+check('big start button on top', (await page.textContent('.game-action button')).startsWith('Start'));
+await page.click('.game-action button');
+await page.waitForFunction(() => window.__bv.s.game.active, null, { timeout: 5000 });
+await page.waitForTimeout(1500);
+const gs = await page.evaluate(() => ({ phase: window.__bv.s.game.state?.phase, audio: window.__bv.sound.ctx?.state ?? null, btn: document.querySelector('.game-action button')?.textContent }));
+console.log('   game', JSON.stringify(gs));
+check('game runs, audio unlocked, button turns into Stop', !!gs.phase && gs.audio === 'running' && gs.btn.startsWith('Stop'));
+await shot('07-game');
+await page.click('.game-action button');
+check('stop button ends the game', await page.evaluate(() => !window.__bv.s.game.active));
 await page.evaluate(() => window.__bv.stopLive());
 
 // full-resolution capture for detection: a (fake) camera at 720p switches to 1080p for the photo and back, corners restored exactly

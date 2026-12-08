@@ -1,6 +1,6 @@
 // "Wall test": plays every kind of display a game uses, in a fixed order, so you can check the physical wall without
 // playing: countdown, go flash, status strips (time bar, combo, score ticks), lives, a warning bar that turns red and falls,
-// target holds and the game-over sweep. No contacts needed. Same interface as the games (start / update / output / state).
+// target holds, the corner LED for phone warnings and the game-over sweep. No contacts needed. Same interface as the games (start / update / output / state).
 
 import { COLORS } from './games.js';
 import { GO_MS, SWEEP_MAX_MS } from './wallhud.js';
@@ -51,6 +51,7 @@ export class WallTest {
       const u = u0 / SCORE_PHASE_MS;
       for (const h of this.targets) out.lit.set(h.id, COLORS.coin);
       out.hud = this._hud({ time: 1 - u, combo: 1 + Math.floor(u * 3), ticks: Math.floor(u * DEMO_SCORE_TICKS) });
+      out.status = { r: 255, g: 150, b: 0 }; // where a phone warning (battery, heat) would light
       return out;
     }
     const u = (u0 - SCORE_PHASE_MS) / BAR_PHASE_MS, half = this.wall.pxPerCm * 12, live = u >= WARN_SHARE;   // lives go out, a bar warns, then falls

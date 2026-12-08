@@ -196,3 +196,5 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .phone-tools button.on.remove { background: var(--bad); border-color: var(--bad); color: #fff; }
 .phone-tools button:disabled { opacity: .4; }
 .phone-tools .sep { width: 1px; background: var(--line2); flex: none; }
+.phone .game-action { position: sticky; top: 44px; z-index: 2; background: var(--panel); padding-bottom: 6px; }
+.phone .game-action .btn { min-height: 56px; font-size: 16px; }

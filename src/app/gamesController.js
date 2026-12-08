@@ -8,6 +8,7 @@ import { WallTest } from '../game/walltest.js';
 import { buildLayout, composeWall, isReserved } from '../game/wallhud.js';
 import { LIMB_COLORS } from '../outputs/sinks.js';
 import { rng } from '../core/rng.js';
+import { gameSoundEvents, resultText } from '../game/sound.js';
 
 const BEST_KEY = 'bv.game.best';
 const OPTS_KEY = 'bv.game.opts';
@@ -31,6 +32,7 @@ export class GamesController {
     this.bodyT = -1;             // time of the pose frame the body was last updated with
     this.boneLeds = null;        // LED positions of the stick figure for that pose frame
     this.boneRadiusPx = 0;
+    this.prevState = null;       // game state of the last sound check (sounds fire on changes)
   }
 
   /** Stored records and settings into the state. Records of the old format ({coins: 12}) count as "medium". */
@@ -43,20 +45,28 @@ export class GamesController {
       opts = JSON.parse(localStorage.getItem(OPTS_KEY) || '{}');
     } catch { /* corrupt storage: start fresh */ }
     const difficulty = OPTIONS.difficulty.choices.some((c) => c.id === opts.difficulty) ? opts.difficulty : a.s.game.opts.difficulty;
-    a.set({ game: { ...a.s.game, best, opts: { difficulty, hud: opts.hud ?? a.s.game.opts.hud } } });
+    const def = a.s.game.opts;
+    a.set({ game: { ...a.s.game, best, opts: { difficulty, hud: opts.hud ?? def.hud, sound: opts.sound ?? def.sound, volume: Number.isFinite(opts.volume) ? Math.min(1, Math.max(0, opts.volume)) : def.volume } } });
+    this._applySound();
   }
 
   select(id) { if (!this.app.s.game.active && GAMES.some((g) => g.id === id)) this.app.set({ game: { ...this.app.s.game, id } }); }
 
   setOpts(patch) {
     const a = this.app;
-    if (a.s.game.active) return;
     const opts = { ...a.s.game.opts };
+    // sound can change any time; the rules only between games
+    if (patch.sound !== undefined) opts.sound = !!patch.sound;
+    if (patch.volume !== undefined && Number.isFinite(patch.volume)) opts.volume = Math.min(1, Math.max(0, patch.volume));
+    if (a.s.game.active) { patch = {}; }
     if (patch.difficulty !== undefined && OPTIONS.difficulty.choices.some((c) => c.id === patch.difficulty)) opts.difficulty = patch.difficulty;
     if (patch.hud !== undefined) opts.hud = !!patch.hud;
     a.set({ game: { ...a.s.game, opts } });
     try { localStorage.setItem(OPTS_KEY, JSON.stringify(opts)); } catch { /* storage unavailable */ }
+    this._applySound();
+    if (opts.sound && a.sound) { a.sound.unlock(); if (patch.sound) a.sound.play('tick'); } // a sample beep when it is switched on (also unlocks audio)
   }
+  _applySound() { const o = this.app.s.game.opts, snd = this.app.sound; if (!snd) return; snd.enabled = !!o.sound; snd.volume = o.volume ?? 0.7; }
 
   /**
    * What a game may use. With an LED map only holds that have an LED are playable (a hold without light would be an
@@ -96,6 +106,8 @@ export class GamesController {
     this.boneRadiusPx = 0.55 * Math.min(plan.wall.colPitchPx || Infinity, plan.wall.rowPitchPx || Infinity);
     if (!Number.isFinite(this.boneRadiusPx) || this.boneRadiusPx <= 0) this.boneRadiusPx = a.wallDims.pxPerCm * 8;
     a.game = game;
+    this.prevState = null;
+    a.sound?.unlock(); // starting is a tap: the moment browsers allow audio
     game.start(performance.now());
     a.kilterSink?.setEnabled(false); // the game draws the hands and feet itself, on top of its own lights
     a.set({ game: { ...a.s.game, active: true, current: id, state: game.state(performance.now()), info: { onWall: plan.onWall, hud: plan.hud, playable: plan.holds.length } } });
@@ -164,6 +176,17 @@ export class GamesController {
     a.log('game', { over: id, difficulty: a.s.game.opts.difficulty, score: g.score, record: g.record });
   }
 
+  /** Beeps for what changed since the last check, and the spoken result once a real game is over. */
+  _sounds(g, st) {
+    const a = this.app, id = a.s.game.current, events = gameSoundEvents(this.prevState, st, { id, record: g.record });
+    this.prevState = st;
+    for (const e of events) a.sound?.play(e);
+    if (!g.practice && (events.includes('over') || events.includes('record'))) {
+      const lang = (typeof navigator !== 'undefined' && navigator.language) || 'en';
+      setTimeout(() => a.sound?.say(resultText(id, st.score, g.record, lang), lang), 1400); // after the jingle
+    }
+  }
+
   /** One frame: advance the game, build what the wall shows, send it, refresh the screen. */
   tick(now) {
     const a = this.app, g = a.game;
@@ -182,10 +205,15 @@ export class GamesController {
       this.boneLeds ??= this.body.boneLeds(this.layout.leds, this.boneRadiusPx);
       body = { leds: this.boneLeds, color: out.bodyTint ?? COLORS.body, overlapColor: COLORS.overlap };
     }
-    const frame = composeWall(this.layout, { flashLeds: this._holdLeds(out.flash), limbLeds: this._limbLeds(), holdLeds: this._holdLeds(out.wallLit ?? out.lit), marks: out.marks, zones: out.zones, body, hud: out.hud, fx: out.fx }, { hudOn: this.hud });
+    const frame = composeWall(this.layout, { status: out.status ?? a.statusColor?.(now), flashLeds: this._holdLeds(out.flash), limbLeds: this._limbLeds(), holdLeds: this._holdLeds(out.wallLit ?? out.lit), marks: out.marks, zones: out.zones, body, hud: out.hud, fx: out.fx }, { hudOn: this.hud });
     a.showLit = out.lit; a.showZones = out.zones; a.showMarks = out.marks;
     a.showLeds = frame.map((l) => ({ ...l, x: this.ledAt.get(l.pos)?.x, y: this.ledAt.get(l.pos)?.y })).filter((l) => l.x != null);
     a._pushLeds(frame); // latest wins: a slow link never queues frames, identical frames are not resent
-    if (now - this.uiAt >= UI_INTERVAL_MS || g.over) { this.uiAt = now; a.set({ game: { ...a.s.game, state: g.state(now) } }); }
+    if (now - this.uiAt >= UI_INTERVAL_MS || g.over) {
+      this.uiAt = now;
+      const st = g.state(now);
+      this._sounds(g, st);
+      a.set({ game: { ...a.s.game, state: st } });
+    }
   }
 }

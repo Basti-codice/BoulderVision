@@ -2,7 +2,7 @@
 // New games are added in src/game/games.js (GAMES list + a class); this file draws whatever the list contains.
 import { html } from 'htm/preact';
 import { app } from '../app/controller.js';
-import { S, Section, Btn, Seg } from './kit.js';
+import { S, Section, Btn, Seg, Slider } from './kit.js';
 import { ResponseMenu } from './response.js';
 import { LIMB_COL } from './stage.js';
 import { GAMES, OPTIONS, recordKey, formatScore } from '../game/games.js';
@@ -14,7 +14,11 @@ export function GamesPanel() {
   const st = S((s) => s), l = st.live, g = st.game, connected = st.board.state === 'connected';
   const game = GAMES.find((x) => x.id === g.id) || GAMES[0], playing = g.active;
   const best = (id) => g.best[recordKey(id, g.opts.difficulty)] || 0;
+  const phone = st.device.id === 'mobile';
   return html`<div class="step-body">
+    ${phone && l.running && html`<div class="game-action">${playing
+      ? html`<${Btn} kind="danger wide big" onClick=${() => app.stopGame()}>Stop ${g.current === 'walltest' ? 'the test' : (GAMES.find((x) => x.id === g.current)?.title || '')}<//>`
+      : html`<${Btn} kind="primary wide big" onClick=${() => app.startGame()}>Start ${game.title} · ${DIFFICULTY_TITLE[g.opts.difficulty]}<//>`}</div>`}
     ${l.loading ? html`<div class="note warn">Loading the pose model…</div>`
       : !l.running ? html`<div class="note warn">Tracking is off: games use the hand and foot contacts.</div><${Btn} kind="primary wide big" onClick=${() => app.startLive('games')}>Start tracking<//>`
       : html`<div class=${`note ${l.person ? 'ok' : 'warn'}`}>${l.person ? 'Climber tracked' : 'No climber detected'}</div>`}
@@ -28,6 +32,10 @@ export function GamesPanel() {
       <p class="hint">Uses the top row (time / lives), the left column (combo / speed) and the bottom row (score) of the LEDs; the holds on them are not part of the game.</p>
       ${playing ? html`<${Btn} kind="danger wide" onClick=${() => app.stopGame()}>Stop<//>` : html`<${Btn} kind="primary wide" disabled=${!l.running} onClick=${() => app.startGame()}>Start ${game.title}<//>`}
       ${playing ? html`<p class="hint">${g.info.onWall ? `On the wall · ${g.info.playable} playable holds${g.info.hud ? ' · status on the edges' : ''}` : 'Screen only: connect the board and scan the LEDs to play on the wall.'}</p>` : !connected && html`<p class="hint">Board not connected: the game runs on screen only.</p>`}
+    <//>
+    <${Section} title="Sound" hint="Beeps for the countdown, hits, coins, tracking lost and game over, the result spoken at the end, and an alarm when the board connection drops (the wall goes dark then).">
+      <label class="check"><input type="checkbox" checked=${g.opts.sound} onChange=${(e) => app.setGameOpts({ sound: e.target.checked })} /><span>Sound on</span></label>
+      ${g.opts.sound && html`<${Slider} label="Volume" value=${g.opts.volume} min=${0.1} max=${1} step=${0.1} fmt=${(v) => `${Math.round(v * 100)}%`} onInput=${(v) => app.setGameOpts({ volume: v })} />`}
     <//>
     <${Section} title="Wall check" hint="Plays every display once (countdown, bars, lives, time, score, game over) so you can see on the wall what a game shows. No climbing needed.">
       ${playing && g.current === 'walltest' ? html`<${Btn} kind="danger wide" onClick=${() => app.stopGame()}>Stop the test<//>` : html`<${Btn} kind="wide" disabled=${playing || !connected} onClick=${() => app.startWallTest()}>Test the wall display<//>`}
