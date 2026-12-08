@@ -23,7 +23,8 @@ import { isLiveMode } from './modes.js';
 import { rng } from '../core/rng.js';
 import pkg from '../../package.json';
 import { DemoWorld, DemoPose } from '../sim/demo.js';
-import { resolveProfile, searchRotations, DEVICE_CHOICES } from '../core/device.js';
+import { resolveProfile, searchRotations, DEVICE_CHOICES, ThrottleWatch } from '../core/device.js';
+import { Sound } from '../game/sound.js';
 import * as profiles from '../store/profiles.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -38,7 +39,7 @@ const WALL_SHOW_MS = 3000;         // how long each band stays lit
 export const store = createStore({
   ready: false, profiles: [], profileId: null, profileName: 'My wall', saved: true,
   kilter: false, mode: 'setup', step: 'camera', demo: false,
-  device: { choice: 'auto', id: 'pc' }, fullscreen: false, wallShow: { running: false, band: 0, bands: 0 },
+  device: { choice: 'auto', id: 'pc' }, fullscreen: false, health: { battery: null, charging: true, throttled: false }, wallShow: { running: false, band: 0, bands: 0 },
   wall: { wm: 3.6, hm: 3.6 }, corners: null, fixedCamera: false,
   cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', lens: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
   holds: [], tool: 'select', selected: null, numbering: 'rows', numberStart: 1, canUndo: false, canRedo: false,
@@ -48,7 +49,7 @@ export const store = createStore({
   outputs: { ws: { url: 'ws://localhost:8765', state: 'off', detail: '' }, serial: { state: 'off', detail: '' } },
   session: { recording: false, events: 0, duration: 0, replayT: null, playing: false, summary: null },
   toast: null, ui: { labels: true, grid: true, sheet: 'open' },
-  game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: true }, info: { onWall: false, hud: false, playable: 0 } },
+  game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: true, sound: true, volume: 0.7 }, info: { onWall: false, hud: false, playable: 0 } },
   kilterTab: 'test', show: { running: false, pattern: 'rainbow', speed: 1 }, routes: { items: [], active: null, brush: 'hand', sync: true },
 });
 
@@ -74,6 +75,7 @@ class App {
     this.source.addEventListener('change', () => this._camChanged());
     this._lastUi = 0; this._lastPoseAt = 0; this._wakeLock = null;
     this.profile = resolveProfile('auto');
+    this.sound = new Sound(); this.throttle = new ThrottleWatch();
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.s.live.running) this._holdScreen(true); });
       document.addEventListener('fullscreenchange', () => this.set({ fullscreen: !!document.fullscreenElement }));
@@ -103,6 +105,7 @@ class App {
     if (last && this.s.profiles.some((p) => p.id === last)) await this.loadProfile(last); else await this.newProfile('My wall', false);
     this.set({ ready: true });
     this.refreshDevices();
+    this._watchBattery();
     const loop = (now) => { this.frame(now); requestAnimationFrame(loop); };
     requestAnimationFrame(loop);
   }
@@ -228,6 +231,22 @@ class App {
       await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
       if (this.s.live.running) this._lockOrientation(true);
     } catch (e) { this.toast(`Fullscreen not available: ${e.message}`, 'error'); }
+  }
+  /** Battery level for the warnings (Chrome on Android has the Battery Status API; elsewhere nothing is shown). */
+  async _watchBattery() {
+    try {
+      const b = await navigator.getBattery?.();
+      if (!b) return;
+      const upd = () => this.set({ health: { ...this.s.health, battery: Math.round(b.level * 100), charging: b.charging } });
+      b.addEventListener('levelchange', upd); b.addEventListener('chargingchange', upd); upd();
+    } catch { /* not supported */ }
+  }
+  /** A warning colour for the wall, or null: battery low (amber) or the phone throttling from heat (red, blinking). */
+  statusColor(now = performance.now()) {
+    const h = this.s.health;
+    if (h.throttled) return Math.floor(now / 500) % 2 ? { r: 255, g: 0, b: 0 } : null;
+    if (h.battery != null && h.battery <= 20 && !h.charging) return { r: 255, g: 150, b: 0 };
+    return null;
   }
   /** Keep the display on while tracking (Android stops the camera when it goes off). */
   async _holdScreen(on) {
@@ -598,6 +617,7 @@ class App {
       this.log('board', { state: e.detail.state, name: e.detail.name, detail: e.detail.detail });
       this.set({ board: { ...this.s.board, state: e.detail.state, name: e.detail.name } });
       if (e.detail.state === 'disconnected' && this.tracking && !this._reconnecting && !this._manualDisc) this._autoReconnect();
+      if (e.detail.state === 'disconnected' && this.game && !this._manualDisc) this.sound.play('alarm'); // the wall went dark: only the phone can say so
     });
     this.kilterSink = new KilterSink(this.board, (e) => this.toast(`Board: ${e.message}`, 'error'), (t) => { this.meter.add('led', t.total); this.meter.add('ledWrite', t.write); });
     this.kilterSink.enabled = this.s.live.lightBoard;
@@ -866,7 +886,7 @@ class App {
       const rc = resolveContact(l.contact);
       this.tracker = new ContactTracker(this.holds.filter((h) => !h.ghost), this.pxPerCm, { tolCm: l.tolCm, ...rc.tracker });
       this._filterOpts = rc.filter; this.meter.reset(); this._lastStepAt = 0;
-      this.filters.clear(); this.prevPerson = null; this.track = null; this._lost = 99; this._tile = -1; this._rot = 0; this._lowq = 0; this.sideGuard = new SideGuard(); this._lat = 0; this._slow = 0;
+      this.filters.clear(); this.prevPerson = null; this.track = null; this._lost = 99; this._tile = -1; this._rot = 0; this._lowq = 0; this.sideGuard = new SideGuard(); this._lat = 0; this._slow = 0; this.throttle.reset();
       this.recorder.start(performance.now());
       this.log('live', { start: true, variant: this.engine.variant, delegate: this.engine.delegate, holds: this.holds.length });
       this.source.alwaysFresh = true;
@@ -1060,6 +1080,7 @@ class App {
     if (now - this._lastUi > 120) {
       const fps = Math.round((this._poseFrames * 1000) / (now - this._poseT)); if (now - this._poseT > 1000) { this._poseFrames = 0; this._poseT = now; }
       this._lastUi = now;
+      if (this.profile.poseHz && fps) { const th = this.throttle.update(now, fps); if (th !== this.s.health.throttled) { this.set({ health: { ...this.s.health, throttled: th } }); this.log('device', { throttled: th, baselineFps: Math.round(this.throttle.baseline) }); if (th) this.toast('The phone is getting hot and slows down. Take the case off, give it air or a break.', 'error'); } }
       let timing = this.s.live.timing;
       if (now - this._timingAt > 1000) { this._timingAt = now; timing = { pose: this.meter.stats('pose')?.median ?? null, hold: this.meter.stats('hold')?.median ?? null, led: this.meter.stats('led')?.median ?? null }; }
       this.set({
@@ -1116,7 +1137,7 @@ class App {
       format: 'bouldervision-debug', version: 1, createdAt: new Date().toISOString(),
       app: { version: pkg.version },
       environment: {
-        deviceProfile: { choice: s.device.choice, id: this.profile.id, poseHz: this.profile.poseHz, screen: s.live.screen, lens: s.cam.lens, wakeLock: !!this._wakeLock },
+        health: s.health, deviceProfile: { choice: s.device.choice, id: this.profile.id, poseHz: this.profile.poseHz, screen: s.live.screen, lens: s.cam.lens, wakeLock: !!this._wakeLock },
         userAgent: navigator.userAgent, language: navigator.language, hardwareConcurrency: navigator.hardwareConcurrency, deviceMemoryGB: navigator.deviceMemory ?? null,
         screen: `${screen.width}x${screen.height}@${devicePixelRatio}`, secureContext: window.isSecureContext, online: navigator.onLine,
         gpu: this._gpuInfo(), webBluetooth: !!navigator.bluetooth, webSerial: 'serial' in navigator,

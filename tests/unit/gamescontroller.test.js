@@ -35,7 +35,7 @@ function makeApp({ connected = true, tracking = true } = {}) {
   const log = [], toasts = [], frames = [], store = new Map();
   globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
   const app = {
-    s: { game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: true }, info: {} }, board: { leds }, live: { running: tracking, lightBoard: false } },
+    s: { game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: true, sound: true, volume: 0.7 }, info: {} }, board: { leds }, live: { running: tracking, lightBoard: false } },
     holds, wallDims: { RW: 1000, RH: 1000, pxPerCm: 2.8 }, board: { connected }, tracking, tracker: { contacts: { LH: null, RH: null, LF: null, RF: null } },
     game: null, showLit: null, showZones: null, showLeds: null, liveBody: null,
     kilterSink: { enabled: null, setEnabled(v) { this.enabled = v; } },
@@ -130,7 +130,7 @@ test('records are kept per game and difficulty, only a better score replaces the
   app.games.load();
   assert.deepEqual(app.s.game.best, { 'coins:medium': 12, 'dodge:medium': 40 });
   app.games.setOpts({ difficulty: 'hard', hud: false });
-  assert.deepEqual(app.s.game.opts, { difficulty: 'hard', hud: false });
+  assert.deepEqual(app.s.game.opts, { difficulty: 'hard', hud: false, sound: true, volume: 0.7 });
   app.games.setOpts({ difficulty: 'nonsense' });
   assert.equal(app.s.game.opts.difficulty, 'hard', 'unknown difficulty is ignored');
   app.games.start('coins');

@@ -72,3 +72,28 @@ export function videoConstraints({ deviceId = '', lens = '', res = 1080 } = {}) 
   else if (lens === 'front') video.facingMode = { ideal: 'user' };
   return video;
 }
+
+/**
+ * Detects thermal throttling from the pose rate alone (no browser reports the temperature). The baseline is the best
+ * 10-second average seen so far; throttled when the average stays below 70 % of it for 20 s, cleared above 85 %.
+ * At a fixed pose cap the rate only falls when the phone cannot keep up, which on a warm phone means throttling.
+ */
+export class ThrottleWatch {
+  constructor({ windowMs = 10_000, holdMs = 20_000, low = 0.7, high = 0.85, warmupMs = 15_000 } = {}) {
+    Object.assign(this, { windowMs, holdMs, low, high, warmupMs });
+    this.reset();
+  }
+  reset() { this.samples = []; this.baseline = 0; this.lowSince = null; this.throttled = false; this.t0 = null; }
+  /** fps: pose frames per second right now. Returns whether the phone counts as throttled. */
+  update(now, fps) {
+    this.t0 ??= now;
+    this.samples.push([now, fps]);
+    while (this.samples.length && now - this.samples[0][0] > this.windowMs) this.samples.shift();
+    if (now - this.t0 < this.warmupMs) return this.throttled;
+    const avg = this.samples.reduce((s, [, f]) => s + f, 0) / this.samples.length;
+    this.baseline = Math.max(this.baseline, avg);
+    if (avg < this.low * this.baseline) { this.lowSince ??= now; if (now - this.lowSince >= this.holdMs) this.throttled = true; }
+    else { this.lowSince = null; if (avg >= this.high * this.baseline) this.throttled = false; }
+    return this.throttled;
+  }
+}

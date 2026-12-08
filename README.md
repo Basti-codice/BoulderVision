@@ -34,6 +34,12 @@ drags** the view, **two fingers zoom**, a **long press then drag** selects an ar
 what it covers. Hold detection runs in a worker, and the phone takes the detection photo in 1080p (then returns to 720p).
 **Check on the wall** (Holds step, Kilter mode) lights detected holds green and LEDs without a detected hold red, band by band.
 
+Games on a phone: a big *Start* / *Stop* button sits at the top of the controls. **Sound** (Games → Sound, can be switched
+off, with volume): countdown beeps, hits, coins, tracking lost / back, a game-over or record jingle, the result spoken in
+the browser language, and an alarm when the board connection drops. **Phone warnings on the wall**: the right end of the
+top LED row lights amber when the battery is at 20 % or less (not charging) and blinks red when the phone throttles from
+heat (detected from a lasting drop of the pose rate). The wall check shows where that LED is.
+
 ## Workflow
 
 | Step | What happens |

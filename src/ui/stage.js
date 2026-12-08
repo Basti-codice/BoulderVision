@@ -89,6 +89,8 @@ export class Stage {
       l.person ? `Climber tracked · ${l.fps} fps` : `Looking for the climber · ${l.fps} fps`,
       `${l.activeVariant || 'pose'} model · ${s.board.state === 'connected' ? 'board connected' : 'no board'}`,
       g.active && g.state ? `${g.current} · score ${g.state.score ?? 0}${g.state.lives != null ? ` · lives ${g.state.lives}` : ''}` : '',
+      s.health.throttled ? 'Phone is hot and slows down: give it air or a break' : '',
+      s.health.battery != null && s.health.battery <= 20 && !s.health.charging ? `Battery ${s.health.battery} %: connect a power bank` : '',
     ].filter(Boolean);
     const key = `${this.w}x${this.h}|${lines.join('|')}`;
     if (key === this._wallText) return;

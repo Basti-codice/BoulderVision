@@ -157,9 +157,13 @@ const inMark = (l, m) => (l.x - m.x) ** 2 + (l.y - m.y) ** 2 <= m.r * m.r;
  *   (the stick figure: dim LEDs along the bones), hud.
  *   zones: rectangles in wall px; every LED inside lights, whether a hold sits there or not (earlier zones win).
  *   hud: strip specs (bar / segments / ticks / count). fx: countdown / go / sweep / lost.
+ *   status: {r,g,b} | null: a phone warning on statusPos(layout), above everything but fx.
  * @param {{hudOn?: boolean, cap?: number}} [o]
  * @returns {{pos:number, r:number, g:number, b:number}[]}
  */
+/** The LED for phone status warnings: the right end of the top row (the strips fill from the left). */
+export function statusPos(layout) { return (layout?.top?.length ? layout.top : layout?.rows?.[0])?.at(-1)?.pos ?? null; }
+
 export function composeWall(layout, parts, { hudOn = true, cap = MAX_GAME_LEDS } = {}) {
   const useHud = hudOn && !!layout?.hud;
   const finish = (m) => [...m].map(([pos, c]) => ({ pos, r: c.r, g: c.g, b: c.b }));
@@ -176,6 +180,7 @@ export function composeWall(layout, parts, { hudOn = true, cap = MAX_GAME_LEDS }
   const room = cap - strips.size, out = new Map();
   const put = (pos, c) => { if (pos != null && !out.has(pos) && out.size < room) out.set(pos, c); };
   const onStrip = (pos) => useHud && layout.hudPos.has(pos);
+  if (parts.status && layout) put(statusPos(layout), parts.status); // a problem with the phone (battery, heat): one LED in the top-right corner
   for (const t of parts.flashLeds || []) put(t.pos, t.color);
   for (const t of parts.limbLeds || []) if (!onStrip(t.pos)) put(t.pos, t.color); // a hand on a strip's hold must not look like part of the display
   for (const t of parts.holdLeds || []) put(t.pos, t.color);
