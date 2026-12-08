@@ -46,6 +46,8 @@ function Header() {
       <${Chip} state=${poseState} label="Pose" detail=${live.running ? `${live.activeVariant} · ${live.fps} fps · ${live.latency} ms` : live.loading ? 'loading…' : ''} />
       ${st.kilter && html`<${Chip} state=${boardState} label="Board" detail=${b.state === 'connected' ? b.name : ''} />`}
     </div>
+    ${live.running && html`<button class="btn ghost" title="Wall mode: black screen, the wall shows everything (faster, saves battery)" onClick=${() => app.setLive({ screen: live.screen === 'wall' ? 'camera' : 'wall' })}>${live.screen === 'wall' ? 'Show camera' : 'Wall mode'}</button>`}
+    ${st.device.id === 'mobile' && html`<button class="btn ghost" title="Fullscreen also locks the screen orientation while tracking" onClick=${() => app.toggleFullscreen()}>${st.fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>`}
     <div class=${`badge ${badge.toLowerCase()}`}>${(badge === 'LIVE' || badge === 'GAMES') && html`<i></i>`}${badge}</div>
     <div class="tabs"><button class=${st.mode === 'setup' ? 'on' : ''} onClick=${() => app.leaveLive()}>Setup</button><button class=${st.mode === 'live' ? 'on' : ''} onClick=${() => app.openLive()}>Live</button><button class=${st.mode === 'games' ? 'on' : ''} onClick=${() => app.openGames()}>Games</button></div>
   </header>`;
@@ -93,6 +95,7 @@ function CameraStep() {
     <${Seg} value=${tab} onChange=${setTab} options=${[{ id: 'cam', label: 'Camera' }, { id: 'file', label: 'Photo / video' }, { id: 'demo', label: 'Demo' }]} />
     ${tab === 'cam' && html`<div>
       <p class="hint">Any device that shows up as a camera works: USB webcams, a phone with a webcam app (Iriun Webcam, DroidCam, Camo, Windows 11 Phone Link), Continuity Camera, OBS Virtual Camera.</p>
+      ${st.device.id === 'mobile' && html`<${Seg} value=${cam.deviceId ? '' : cam.lens} onChange=${(v) => app.setLens(v)} options=${[{ id: 'back', label: 'Back camera' }, { id: 'front', label: 'Front camera' }]} />`}
       <label class="field"><span>Camera</span><select value=${cam.deviceId} onChange=${(e) => app.useCamera(e.target.value)}><option value="">Default camera</option>${cam.devices.map((d) => html`<option value=${d.id}>${d.label}</option>`)}</select></label>
       <label class="field"><span>Resolution</span><select value=${cam.res} onChange=${(e) => app.setRes(+e.target.value)}><option value="720">720p (fast)</option><option value="1080">1080p (recommended)</option><option value="2160">4K (if supported)</option></select></label>
       <${Btn} kind="primary wide" onClick=${() => app.useCamera()}>${cam.kind === 'camera' ? 'Restart camera' : 'Start camera'}<//>
@@ -100,6 +103,9 @@ function CameraStep() {
     ${tab === 'file' && html`<div><p class="hint">Use a video or photo of the wall instead of a live camera. Great for trying the app away from the gym.</p><${Btn} kind="primary wide" onClick=${() => fileRef.current.click()}>Choose video or photo…<//><input ref=${fileRef} type="file" accept="video/*,image/*" hidden onChange=${(e) => e.target.files[0] && app.useFile(e.target.files[0])} /></div>`}
     ${tab === 'demo' && html`<div><p class="hint">A simulated wall with a virtual LED board and a virtual climber. Walks through the complete workflow without any hardware.</p><${Btn} kind="primary wide" onClick=${() => app.startDemo()}>Start demo wall<//></div>`}
     ${cam.error && html`<div class="note bad">${cam.error}</div>`}
+    <${Section} title="Device" hint="Phone: light pose model, 720p, 20 pose frames per second, black screen while tracking, display kept on. Applies from the next start of tracking.">
+      <${Seg} value=${st.device.choice} onChange=${(v) => app.setDevice(v)} options=${[{ id: 'auto', label: `Auto (${st.device.id === 'mobile' ? 'phone' : 'PC'})` }, { id: 'pc', label: 'PC' }, { id: 'mobile', label: 'Phone' }]} />
+    <//>
     <${Section} title="Camera mount">
       <label class="check"><input type="checkbox" checked=${st.fixedCamera} onChange=${(e) => app.setFixedCamera(e.target.checked)} /><span>Fixed mount (tripod stays put)</span></label>
       <p class="hint">On: corners and holds are kept when you load another picture, so a re-detect refines them. Off: every new photo or video starts a fresh setup.</p>
@@ -156,6 +162,8 @@ function HoldsStep() {
     <${Section} title="Clean up" right=${html`<span class="undo"><button disabled=${!st.canUndo} onClick=${() => app.undo()} title="Ctrl+Z">↶</button><button disabled=${!st.canRedo} onClick=${() => app.redo()} title="Ctrl+Y">↷</button></span>`}>
       <${Seg} value=${st.tool} onChange=${(t) => app.setTool(t)} options=${tools} />
       <p class="hint">${hints[st.tool]}</p>
+      ${st.kilter && html`<${Btn} kind=${st.wallShow.running ? 'active' : ''} disabled=${st.board.state !== 'connected'} title="Detected holds light green, LEDs without a detected hold (usually a missed hold) light red, band by band" onClick=${() => app.showHoldsOnWall()}>${st.wallShow.running ? `Stop (band ${st.wallShow.band} of ${st.wallShow.bands})` : 'Check on the wall'}<//>`}
+      ${st.kilter && st.wallShow.running && html`<p class="hint">Green: detected. Red: an LED without a detected hold, most likely a missed hold. Add it with the Add tool.</p>`}
       <div class="row"><${Btn} disabled=${!n} onClick=${() => confirm(`Remove all ${n} holds?`) && app.clearHolds()}>Clear all<//><${Btn} disabled=${!can} title="Drop manual edits and deletions" onClick=${() => app.resetToAuto()}>Reset to auto<//></div>
     <//>
     <${Section} title="Numbering">
@@ -337,11 +345,29 @@ function StageView() {
     <div class="canvas-host" ref=${ref}></div>
     ${none && !app.snapshotBitmap && html`<div class="empty"><svg viewBox="0 0 24 24" width="44" height="44"><path d="M3 20 L10 7 L14 14 L17 9 L21 20 Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><h2>Point a camera at the wall</h2><p>Pick a camera source on the left. No hardware at hand? Try the demo wall.</p></div>`}
     ${live && !st.live.person && html`<div class="toast-top">No climber detected</div>`}
-    ${st.mode === 'setup' && hints[st.step] && !none && html`<div class="hintbar">${hints[st.step]}</div>`}
+    ${st.mode === 'setup' && hints[st.step] && !none && st.device.id !== 'mobile' && html`<div class="hintbar">${hints[st.step]}</div>`}
     <div class="vtools"><button title="Fit to view" onClick=${() => stageRef.current?.fit()}>⤢</button>${st.step !== 'align' && html`<button class=${st.ui.labels ? 'on' : ''} title="Hold numbers" onClick=${() => app.setUi({ labels: !st.ui.labels })}>#</button>`}</div>
     ${live && html`<div class="live-pill"><i></i>LIVE</div>`}
     <${GameHud} />
+    ${st.device.id === 'mobile' && st.mode === 'setup' && st.step === 'holds' && (!none || app.snapshotBitmap) && html`<${PhoneHoldTools} stageRef=${stageRef} />`}
   </main>`;
+}
+
+/** Phone: the hold tools float over the picture, in thumb reach. Tap acts, drag pans, two fingers zoom, long press = area. */
+function PhoneHoldTools({ stageRef }) {
+  const st = S((s) => s);
+  const tools = [{ id: 'select', label: 'Select' }, { id: 'add', label: 'Add' }, { id: 'remove', label: 'Remove' }];
+  const tip = { select: 'Tap a hold to select it, drag it to move. Two fingers zoom.', add: 'Tap a hold to add it. Hold your finger down, then drag, to search an area.', remove: 'Tap a hold to remove it. Hold your finger down, then drag, for an area.' }[st.tool];
+  return html`<div class="phone-tools">
+    <p>${tip}</p>
+    <div class="bar">
+      ${tools.map((t) => html`<button class=${st.tool === t.id ? `on ${t.id}` : ''} onClick=${() => app.setTool(t.id)}>${t.label}</button>`)}
+      <span class="sep"></span>
+      <button disabled=${!st.canUndo} aria-label="Undo" onClick=${() => app.undo()}>↶</button>
+      <button disabled=${!st.canRedo} aria-label="Redo" onClick=${() => app.redo()}>↷</button>
+      <button aria-label="Fit to view" onClick=${() => stageRef.current?.fit()}>⤢</button>
+    </div>
+  </div>`;
 }
 
 function Toast() {
@@ -365,14 +391,25 @@ function Diagnostics() {
 
 export function Root() {
   const st = S((s) => s);
+  const leftRef = useRef();
+  useEffect(() => { if (leftRef.current) leftRef.current.scrollTop = 0; }, [st.step, st.mode]); // a new step starts at its top, not where the last one was scrolled to
   if (!st.ready) return html`<div class="boot">Loading…</div>`;
   const Step = { camera: CameraStep, align: AlignStep, holds: HoldsStep, board: BoardStep, ready: ReadyStep }[st.step] || CameraStep;
-  return html`<div class="app">
+  const phone = st.device.id === 'mobile', sheetMin = phone && st.ui.sheet === 'min';
+  const right = st.mode === 'live' ? html`<${LiveRight} />` : st.mode === 'games' ? html`<${GamesRight} />` : html`<${Inspector} />`;
+  // phone: the stage fills the screen, the controls live in one scrolling sheet below (or beside it in landscape); the
+  // right-hand panel moves into that sheet
+  return html`<div class=${`app ${phone ? 'phone' : ''} ${sheetMin ? 'sheet-min' : ''}`}>
     <${Header} />
     <div class="main">
-      <aside class="panel left">${st.mode === 'live' ? html`<${LivePanel} />` : st.mode === 'games' ? html`<${GamesPanel} />` : html`<${Stepper} /><${Step} />`}<${Diagnostics} /></aside>
+      <aside class="panel left" ref=${leftRef}>
+        ${phone && html`<button class="sheet-handle" aria-label=${sheetMin ? 'Show controls' : 'Hide controls'} onClick=${() => app.setUi({ sheet: sheetMin ? 'open' : 'min' })}><i></i><span>${sheetMin ? 'Show controls' : 'Hide controls'}</span></button>`}
+        ${st.mode === 'live' ? html`<${LivePanel} />` : st.mode === 'games' ? html`<${GamesPanel} />` : html`<${Stepper} /><${Step} />`}
+        ${phone && html`<div class="phone-right">${right}</div>`}
+        <${Diagnostics} />
+      </aside>
       <${StageView} />
-      <aside class="panel right">${st.mode === 'live' ? html`<${LiveRight} />` : st.mode === 'games' ? html`<${GamesRight} />` : html`<${Inspector} />`}</aside>
+      ${!phone && html`<aside class="panel right">${right}</aside>`}
     </div>
     <${Toast} />
   </div>`;

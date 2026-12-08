@@ -1,5 +1,6 @@
 // Frame sources: webcam (getUserMedia; phones work through a webcam app), video/image file, demo world.
 // Everything downstream reads `source.canvas` (already rotated/mirrored), so orientation is handled in one place.
+import { videoConstraints } from './device.js';
 
 export class FrameSource extends EventTarget {
   constructor() {
@@ -40,12 +41,11 @@ export class FrameSource extends EventTarget {
     this._emit();
   }
 
-  async useCamera(deviceId, res = 1080) {
+  /** deviceId: a specific camera (wins); lens: 'back' / 'front' picks by facing direction (phones), '' = default camera. */
+  async useCamera(deviceId, res = 1080, lens = '') {
     this.stop();
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access needs HTTPS or localhost.');
-    const [w, h] = res === 720 ? [1280, 720] : res === 2160 ? [3840, 2160] : [1920, 1080];
-    const video = { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } };
-    if (deviceId) video.deviceId = { exact: deviceId };
+    const video = videoConstraints({ deviceId, lens, res });
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
     await this.useStream(stream, stream.getVideoTracks()[0]?.label || 'Camera', 'camera');
   }

@@ -23,6 +23,7 @@ import { isLiveMode } from './modes.js';
 import { rng } from '../core/rng.js';
 import pkg from '../../package.json';
 import { DemoWorld, DemoPose } from '../sim/demo.js';
+import { resolveProfile, searchRotations, DEVICE_CHOICES } from '../core/device.js';
 import * as profiles from '../store/profiles.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -31,19 +32,22 @@ const SETTINGS_KEY = 'bv.settings';
 const MAX_SHOW_LEDS = 36;
 const MAX_PROBE_FRAMES = 40;       // per probing round: unusual boards must not turn the scan into an endless search
 const GAME_LED_INTERVAL_MS = 120;  // minimum time between LED frames (Bluetooth is slow)
+const WALL_SHOW_LEDS = 60;         // "show on the wall": LEDs per band (one Bluetooth message, safe current)
+const WALL_SHOW_MS = 3000;         // how long each band stays lit
 
 export const store = createStore({
   ready: false, profiles: [], profileId: null, profileName: 'My wall', saved: true,
   kilter: false, mode: 'setup', step: 'camera', demo: false,
+  device: { choice: 'auto', id: 'pc' }, fullscreen: false, wallShow: { running: false, band: 0, bands: 0 },
   wall: { wm: 3.6, hm: 3.6 }, corners: null, fixedCamera: false,
-  cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
+  cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', lens: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
   holds: [], tool: 'select', selected: null, numbering: 'rows', numberStart: 1, canUndo: false, canRedo: false,
   detect: { sensitivity: 0.5, contrast: 0.25, minDia: 0, maxDia: 30, showUncertain: false, effMin: 0, busy: false, hasAnalysis: false, message: '' },
   board: { state: 'idle', name: '', ledCount: 1024, leds: [], rejected: 0, testing: null, scan: { running: false, progress: 0, message: '', result: null, verify: null }, align: { running: false, message: '' } },
-  live: { footUp: 0, handUp: 0, parallax: 0, contact: sanitizeContact({}), timing: null, running: false, loading: false, variant: 'auto', activeVariant: '', delegate: '', fps: 0, latency: 0, person: false, contacts: { LH: null, RH: null, LF: null, RF: null }, tolCm: 2.5, facing: 'wall', swapLR: false, lightBoard: false, error: '' },
+  live: { footUp: 0, handUp: 0, parallax: 0, contact: sanitizeContact({}), timing: null, running: false, loading: false, variant: 'auto', activeVariant: '', delegate: '', fps: 0, latency: 0, person: false, contacts: { LH: null, RH: null, LF: null, RF: null }, tolCm: 2.5, facing: 'wall', swapLR: false, lightBoard: false, screen: 'camera', error: '' },
   outputs: { ws: { url: 'ws://localhost:8765', state: 'off', detail: '' }, serial: { state: 'off', detail: '' } },
   session: { recording: false, events: 0, duration: 0, replayT: null, playing: false, summary: null },
-  toast: null, ui: { labels: true, grid: true },
+  toast: null, ui: { labels: true, grid: true, sheet: 'open' },
   game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: true }, info: { onWall: false, hud: false, playable: 0 } },
   kilterTab: 'test', show: { running: false, pattern: 'rainbow', speed: 1 }, routes: { items: [], active: null, brush: 'hand', sync: true },
 });
@@ -68,7 +72,12 @@ class App {
     this.meter = new LatencyMeter(); this._lastStepAt = 0; this._timingAt = 0; this._filterOpts = resolveContact(this.s.live.contact).filter;
     this.showLit = null; this.showZones = null; this.showMarks = null; this.showLeds = null; this.game = null; this.games = new GamesController(this); this._ledSig = null; this._ledNext = null; this._ledBusy = false;
     this.source.addEventListener('change', () => this._camChanged());
-    this._lastUi = 0;
+    this._lastUi = 0; this._lastPoseAt = 0; this._wakeLock = null;
+    this.profile = resolveProfile('auto');
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.s.live.running) this._holdScreen(true); });
+      document.addEventListener('fullscreenchange', () => this.set({ fullscreen: !!document.fullscreenElement }));
+    }
   }
   get s() { return store.get(); }
   set(p) { store.set(p); }
@@ -80,9 +89,12 @@ class App {
   // ---------- lifecycle ----------
   async init() {
     const st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    const choice = DEVICE_CHOICES.includes(st.device) ? st.device : 'auto';
+    const prof = this.profile = resolveProfile(choice);
     this.set({
-      cam: { ...this.s.cam, res: st.res || 1080, deviceId: st.deviceId || '' },
-      live: { ...this.s.live, tolCm: st.tolCm ?? 2.5, facing: st.facing || 'wall', variant: st.variant || 'auto', footUp: st.footUp ?? 0, handUp: st.handUp ?? 0, parallax: st.parallax ?? 0, contact: sanitizeContact(st.contact) },
+      device: { choice, id: prof.id },
+      cam: { ...this.s.cam, res: st.res || prof.camRes, deviceId: st.deviceId || '', lens: st.lens ?? (prof.id === 'mobile' ? 'back' : '') },
+      live: { ...this.s.live, screen: st.screen || prof.screen, tolCm: st.tolCm ?? 2.5, facing: st.facing || 'wall', variant: st.variant || 'auto', footUp: st.footUp ?? 0, handUp: st.handUp ?? 0, parallax: st.parallax ?? 0, contact: sanitizeContact(st.contact) },
       outputs: { ...this.s.outputs, ws: { ...this.s.outputs.ws, url: st.wsUrl || this.s.outputs.ws.url } },
     });
     this.games.load();
@@ -96,7 +108,7 @@ class App {
   }
   saveSettings() {
     const { cam, live, outputs } = this.s;
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ res: cam.res, deviceId: cam.deviceId, tolCm: live.tolCm, facing: live.facing, variant: live.variant, footUp: live.footUp, handUp: live.handUp, parallax: live.parallax, contact: live.contact, wsUrl: outputs.ws.url }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ device: this.s.device.choice, res: cam.res, deviceId: cam.deviceId, lens: cam.lens, screen: live.screen, tolCm: live.tolCm, facing: live.facing, variant: live.variant, footUp: live.footUp, handUp: live.handUp, parallax: live.parallax, contact: live.contact, wsUrl: outputs.ws.url }));
   }
 
   // ---------- main loop ----------
@@ -104,7 +116,9 @@ class App {
     const fresh = this.source.tick(now);
     if (this.s.show.running) this._showTick(now);
     if (this.game) this.games.tick(now);
-    if (fresh && this.tracking && this.engine && !this.poseBusy) this._liveStep(now);
+    // phone profile: a fixed pose rate below the maximum (sustainable without thermal throttling); the PC runs at frame rate
+    const due = !this.profile.poseHz || now - this._lastPoseAt >= 1000 / this.profile.poseHz - 4;
+    if (fresh && due && this.tracking && this.engine && !this.poseBusy) { this._lastPoseAt = now; this._liveStep(now); }
   }
 
   // ---------- geometry ----------
@@ -193,7 +207,41 @@ class App {
   }
   useCamera(deviceId) {
     this.set({ cam: { ...this.s.cam, deviceId: deviceId ?? this.s.cam.deviceId } }); this.saveSettings();
-    return this._startSource(() => this.source.useCamera(this.s.cam.deviceId, this.s.cam.res), 'Camera');
+    return this._startSource(() => this.source.useCamera(this.s.cam.deviceId, this.s.cam.res, this.s.cam.lens), 'Camera');
+  }
+  /** Phones: back or front camera by facing direction (clears a specific camera choice). The view changes: re-align. */
+  async setLens(lens) {
+    const changed = lens !== this.s.cam.lens || !!this.s.cam.deviceId;
+    this.set({ cam: { ...this.s.cam, lens, deviceId: '' } }); this.saveSettings();
+    await this.useCamera('');
+    if (changed && this.s.cam.status === 'on' && this.holds.some((h) => !h.ghost)) this.toast('New camera view: align the corners again (Auto-align with LEDs keeps the holds).');
+  }
+  /** PC / phone defaults ('auto' detects). Model, frame rate cap and screen apply from the next start of tracking. */
+  setDevice(choice) {
+    if (!DEVICE_CHOICES.includes(choice)) return;
+    this.profile = resolveProfile(choice);
+    this.set({ device: { choice, id: this.profile.id } }); this.saveSettings();
+  }
+  async toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) { await document.exitFullscreen(); return; }
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      if (this.s.live.running) this._lockOrientation(true);
+    } catch (e) { this.toast(`Fullscreen not available: ${e.message}`, 'error'); }
+  }
+  /** Keep the display on while tracking (Android stops the camera when it goes off). */
+  async _holdScreen(on) {
+    try {
+      if (on && this.profile.wakeLock && navigator.wakeLock && !this._wakeLock) { this._wakeLock = await navigator.wakeLock.request('screen'); this._wakeLock.addEventListener?.('release', () => { this._wakeLock = null; }); }
+      else if (!on && this._wakeLock) { const w = this._wakeLock; this._wakeLock = null; await w.release(); }
+    } catch (e) { this.log('device', `wake lock: ${e.message}`); }
+    if (on) this._lockOrientation(true); else this._lockOrientation(false);
+  }
+  /** A turn of the phone would change the frame size and break the calibration: freeze the current orientation (fullscreen only). */
+  async _lockOrientation(on) {
+    const o = typeof screen !== 'undefined' ? screen.orientation : null;
+    if (!o || !this.profile.lockOrientation) return;
+    try { if (on) await o.lock(o.type); else o.unlock(); } catch { /* needs fullscreen or an installed app: the hint in the UI says so */ }
   }
   useFile(file) { return this._startSource(() => this.source.useFile(file), 'File'); }
   setRes(res) { this.set({ cam: { ...this.s.cam, res } }); this.saveSettings(); if (this.s.cam.kind === 'camera') this.useCamera(); }
@@ -258,6 +306,45 @@ class App {
     for (let i = 0; i < out.length; i++) out[i] = acc[i] / n;
     return { data: out, width: RW, height: RH };
   }
+  /**
+   * The wall photo for hold detection. The phone profile tracks at 720p, but small holds need detail: switch the camera to
+   * 1080p for the capture and back afterwards. The corners are scaled with the frame (same aspect) and restored exactly.
+   * Anything unexpected (other aspect, camera refuses) falls back to the current stream.
+   */
+  async _captureForDetection(alive = () => true) {
+    const src = this.source, cam = this.s.cam;
+    if (this.profile.id !== 'mobile' || src.kind !== 'camera' || cam.res >= 1080 || this.tracking) return this.captureWall(4);
+    const before = { w: src.width, h: src.height, corners: this.s.corners.map((p) => p.slice()) };
+    let switched = false;
+    try {
+      this.set({ detect: { ...this.s.detect, message: 'Capturing wall in full resolution…' } });
+      await src.useCamera(cam.deviceId, 1080, cam.lens); switched = true;
+      src.setOrientation({ rotation: cam.rotation, mirror: cam.mirror });
+      await this._waitFrames(3);
+      const k = src.width / before.w;
+      if (!src.width || Math.abs(src.width / src.height - before.w / before.h) > 0.02 || k <= 1.01) throw new Error('no higher resolution with the same aspect');
+      this.set({ corners: before.corners.map(([x, y]) => [x * k, y * k]) });
+      if (src.kind === 'camera' && cam.locked) await src.lock(true);
+      return await this.captureWall(4);
+    } catch (e) {
+      this.log('detect', `full-resolution capture skipped: ${e.message}`);
+      if (switched) { await this._restoreStream(before); switched = false; }
+      return this.captureWall(4);
+    } finally {
+      if (switched) await this._restoreStream(before);
+    }
+  }
+  async _restoreStream(before) {
+    const cam = this.s.cam;
+    try {
+      await this.source.useCamera(cam.deviceId, cam.res, cam.lens);
+      this.source.setOrientation({ rotation: cam.rotation, mirror: cam.mirror });
+      await this._waitFrames(2);
+      if (cam.locked) await this.source.lock(true);
+    } catch (e) { this.toast(`Camera: ${e.message}`, 'error'); }
+    this.set({ corners: before.corners });
+    this._camChanged();
+  }
   async _storeSnapshot(img) {
     this.snapshot = img;
     const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
@@ -282,17 +369,16 @@ class App {
       for (const h of this.holds) delete h.cand; // candidate numbers belong to one analysis only
       if (this.board?.connected && this.board.lit.size) await this.board.allOff();
       const t0 = performance.now();
-      const img = await this.captureWall(4);
+      const img = await this._captureForDetection(alive);
       if (!alive()) return;
       const tCapture = performance.now() - t0;
       this.set({ detect: { ...this.s.detect, message: 'Detecting holds…' } });
       await sleep(30);
       await this._storeSnapshot(img);
-      const t1 = performance.now();
-      this.analysis = analyzeWall(img);
-      const t2 = performance.now();
-      this.seg = segmentHolds(this.analysis, this.pxPerCm);
-      this.timings = { captureMs: Math.round(tCapture), analyzeMs: Math.round(t2 - t1), segmentMs: Math.round(performance.now() - t2) };
+      const res = await this._analyze(img);
+      if (!alive()) return;
+      this.analysis = res.analysis; this.seg = res.seg;
+      this.timings = { captureMs: Math.round(tCapture), analyzeMs: res.analyzeMs, segmentMs: res.segmentMs, worker: res.worker };
       this.snapKey = this._geoKey();
       this.set({ detect: { ...this.s.detect, message: 'Checking for people in view…' } });
       const people = await this._findPeople();
@@ -306,6 +392,32 @@ class App {
       this.set({ detect: { ...this.s.detect, busy: false, message: n ? `${n} holds found${people ? ` (ignored ${people} ${people > 1 ? 'people' : 'person'} in view)` : ''}` : 'No holds found. Check the corners and the wall size.' } });
     } catch (e) {
       this.set({ detect: { ...this.s.detect, busy: false, message: e.message } }); this.toast(e.message, 'error');
+    }
+  }
+  /**
+   * Analysis + segmentation of a wall photo. Runs in a worker so the page stays responsive (seconds on a phone);
+   * falls back to the main thread when workers are unavailable or fail.
+   */
+  async _analyze(img) {
+    const pxPerCm = this.pxPerCm;
+    const inline = () => { const t1 = performance.now(), analysis = analyzeWall(img), t2 = performance.now(), seg = segmentHolds(analysis, pxPerCm); return { analysis, seg, analyzeMs: Math.round(t2 - t1), segmentMs: Math.round(performance.now() - t2), worker: false }; };
+    if (typeof Worker === 'undefined' || this._noWorker) return inline();
+    try {
+      this._detWorker ??= new Worker(new URL('../cv/detectWorker.js', import.meta.url), { type: 'module' });
+      const id = (this._detId = (this._detId || 0) + 1);
+      const out = await new Promise((resolve, reject) => {
+        const w = this._detWorker;
+        const done = () => { w.removeEventListener('message', onMsg); w.removeEventListener('error', onErr); };
+        const onMsg = (e) => { if (e.data?.id !== id) return; done(); e.data.error ? reject(new Error(e.data.error)) : resolve(e.data); };
+        const onErr = (e) => { done(); reject(new Error(e.message || 'worker failed')); };
+        w.addEventListener('message', onMsg); w.addEventListener('error', onErr);
+        w.postMessage({ id, img, pxPerCm });
+      });
+      return { analysis: out.analysis, seg: out.seg, analyzeMs: out.analyzeMs, segmentMs: out.segmentMs, worker: true };
+    } catch (e) {
+      this.log('detect', `worker unavailable, detecting on the main thread: ${e.message}`);
+      this._noWorker = true; this._detWorker?.terminate(); this._detWorker = null;
+      return inline();
     }
   }
   /** Overlap of a polygon with an existing hold, relative to the smaller one (0..1). */
@@ -746,7 +858,7 @@ class App {
       if (this.s.demo) { this.engine = new DemoPose(this.world); this.world.climber = true; this.world.t0 = null; }
       else {
         if (!this.engine || this.engine instanceof DemoPose) this.engine = new PoseEngine();
-        await this.engine.load(variant === 'auto' ? 'heavy' : variant);
+        await this.engine.load(variant === 'auto' ? this.profile.autoVariant : variant);
       }
       if (token !== this._liveToken) return; // stopped while the model was loading
       const l = this.s.live; // read after the await: settings changed while the model loaded must count
@@ -760,6 +872,7 @@ class App {
       this.source.alwaysFresh = true;
       this.set({ live: { ...this.s.live, loading: false, running: true, activeVariant: this.engine.variant, delegate: this.engine.delegate }, session: { recording: true, events: 0, duration: 0, replayT: null, playing: false, summary: null } });
       if (this.kilterSink) this.kilterSink.setEnabled(this.s.live.lightBoard && !!this.board?.connected && !this.game); // a running game draws the limbs itself
+      this._holdScreen(true);
     } catch (e) {
       console.error(e);
       this.set({ mode: 'setup', live: { ...this.s.live, loading: false, running: false, error: e.message } });
@@ -777,6 +890,7 @@ class App {
     this.source.alwaysFresh = false;
     this.liveDraw = null; this.liveBody = null;
     this.tracker = null; // a game or the wall test must not show the old session's last contacts
+    this._holdScreen(false);
     try { await this.kilterSink?.setEnabled(false); } catch { /* ignore */ }
   }
   leaveLive() { this.stopLive(); this.set({ mode: 'setup' }); }
@@ -795,7 +909,7 @@ class App {
     this.set({ live: { ...this.s.live, variant: v } }); this.saveSettings();
     if (this.s.live.running && !this.s.demo) {
       this.set({ live: { ...this.s.live, loading: true } });
-      try { await this.engine.load(v === 'auto' ? 'heavy' : v); this.set({ live: { ...this.s.live, loading: false, activeVariant: this.engine.variant, delegate: this.engine.delegate } }); }
+      try { await this.engine.load(v === 'auto' ? this.profile.autoVariant : v); this.set({ live: { ...this.s.live, loading: false, activeVariant: this.engine.variant, delegate: this.engine.delegate } }); }
       catch (e) { this.set({ live: { ...this.s.live, loading: false } }); this.toast(e.message, 'error'); }
     }
   }
@@ -886,7 +1000,8 @@ class App {
     const searchRot = (r) => {
       let best = null;
       // every rotation costs one inference: on a slow machine only try the current one most of the time
-      const rots = this._lat > 45 && (this._searchN = (this._searchN || 0) + 1) % 6 ? [this._rot || 0] : [0, 90, -90];
+      this._searchN = (this._searchN || 0) + 1;
+      const rots = this.profile.searchRotations < 3 ? searchRotations(this.profile, this._searchN, this._rot || 0) : this._lat > 45 && this._searchN % 6 ? [this._rot || 0] : [0, 90, -90];
       for (const rot of rots) {
         const pk = pickClimber(this.engine.detect(this.source.canvas, now, r, rot, true), quad, this.prevPerson);
         if (pk) { const sc = limbQuality(pk.pose.lm) + pk.pose.lm.filter((q) => q.v > 0.3).length * 0.01 + (rot === (this._rot || 0) ? 0.1 : 0); // bias: do not flip rotation for small gains
@@ -1001,6 +1116,7 @@ class App {
       format: 'bouldervision-debug', version: 1, createdAt: new Date().toISOString(),
       app: { version: pkg.version },
       environment: {
+        deviceProfile: { choice: s.device.choice, id: this.profile.id, poseHz: this.profile.poseHz, screen: s.live.screen, lens: s.cam.lens, wakeLock: !!this._wakeLock },
         userAgent: navigator.userAgent, language: navigator.language, hardwareConcurrency: navigator.hardwareConcurrency, deviceMemoryGB: navigator.deviceMemory ?? null,
         screen: `${screen.width}x${screen.height}@${devicePixelRatio}`, secureContext: window.isSecureContext, online: navigator.onLine,
         gpu: this._gpuInfo(), webBluetooth: !!navigator.bluetooth, webSerial: 'serial' in navigator,
@@ -1168,6 +1284,31 @@ class App {
       }
     } catch (e) { this.log('led', `update failed: ${e.message}`); }
     finally { this._ledBusy = false; }
+  }
+  /**
+   * Check the detection on the wall itself: detected holds light green, LEDs without a detected hold (the dashed markers
+   * from the LED scan, usually a missed hold) light red. Band by band from top to bottom, at most WALL_SHOW_LEDS at once.
+   */
+  async showHoldsOnWall() {
+    if (this.s.wallShow.running) { this._wallShowToken = null; return; }
+    if (!this.board?.connected) { this.toast('Connect the board first.', 'error'); return; }
+    const items = this.holds.filter((h) => h.led != null).map((h) => ({ pos: h.led, y: h.cy, miss: !!h.ghost }));
+    if (!items.length) { this.toast('No LEDs mapped yet: scan the LEDs in the Board step first.', 'error'); return; }
+    items.sort((a, b) => a.y - b.y);
+    const bands = []; for (let i = 0; i < items.length; i += WALL_SHOW_LEDS) bands.push(items.slice(i, i + WALL_SHOW_LEDS));
+    const token = (this._wallShowToken = {});
+    this.set({ wallShow: { running: true, band: 0, bands: bands.length } });
+    try {
+      for (let b = 0; b < bands.length && this._wallShowToken === token; b++) {
+        this.set({ wallShow: { running: true, band: b + 1, bands: bands.length } });
+        await this._pushLeds(bands[b].map((l) => (l.miss ? { pos: l.pos, r: 255, g: 0, b: 0 } : { pos: l.pos, r: 0, g: 200, b: 0 })));
+        for (let t = 0; t < WALL_SHOW_MS / 100 && this._wallShowToken === token; t++) await sleep(100);
+      }
+    } finally {
+      if (this._wallShowToken === token) this._wallShowToken = null;
+      this.set({ wallShow: { running: false, band: 0, bands: 0 } });
+      await this._ledsOff();
+    }
   }
   /** Everything off, and forget what we believed was lit. */
   async _ledsOff() {
