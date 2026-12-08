@@ -40,6 +40,12 @@ the browser language, and an alarm when the board connection drops. **Phone warn
 top LED row lights amber when the battery is at 20 % or less (not charging) and blinks red when the phone throttles from
 heat (detected from a lasting drop of the pose rate). The wall check shows where that LED is.
 
+**Install and offline:** open the hosted copy in Chrome on the phone and choose *Install app* (or *Add to home screen*).
+It starts fullscreen, and after the first visit it works without network: a service worker (`public/sw.js`) stores the app,
+the MediaPipe runtime and the lite pose model (list written by the build into `precache.json`); the full and heavy models
+are stored the first time they are used. A new version installs in the background and shows an *Update* button, never
+while tracking. The browser is asked to keep the stored profiles (`navigator.storage.persist`).
+
 ## Workflow
 
 | Step | What happens |

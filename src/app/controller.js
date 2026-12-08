@@ -25,6 +25,7 @@ import pkg from '../../package.json';
 import { DemoWorld, DemoPose } from '../sim/demo.js';
 import { resolveProfile, searchRotations, DEVICE_CHOICES, ThrottleWatch } from '../core/device.js';
 import { Sound } from '../game/sound.js';
+import { registerServiceWorker, applyUpdate, persistStorage } from '../core/pwa.js';
 import * as profiles from '../store/profiles.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -39,7 +40,7 @@ const WALL_SHOW_MS = 3000;         // how long each band stays lit
 export const store = createStore({
   ready: false, profiles: [], profileId: null, profileName: 'My wall', saved: true,
   kilter: false, mode: 'setup', step: 'camera', demo: false,
-  device: { choice: 'auto', id: 'pc' }, fullscreen: false, health: { battery: null, charging: true, throttled: false }, wallShow: { running: false, band: 0, bands: 0 },
+  device: { choice: 'auto', id: 'pc' }, fullscreen: false, update: false, health: { battery: null, charging: true, throttled: false }, wallShow: { running: false, band: 0, bands: 0 },
   wall: { wm: 3.6, hm: 3.6 }, corners: null, fixedCamera: false,
   cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', lens: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
   holds: [], tool: 'select', selected: null, numbering: 'rows', numberStart: 1, canUndo: false, canRedo: false,
@@ -106,6 +107,10 @@ class App {
     this.set({ ready: true });
     this.refreshDevices();
     this._watchBattery();
+    if (import.meta.env?.PROD) {
+      registerServiceWorker(() => this.set({ update: true })).then((r) => this.log('pwa', { serviceWorker: !!r }));
+      persistStorage().then((p) => this.log('pwa', { persistentStorage: p }));
+    }
     const loop = (now) => { this.frame(now); requestAnimationFrame(loop); };
     requestAnimationFrame(loop);
   }
@@ -248,6 +253,8 @@ class App {
     if (h.battery != null && h.battery <= 20 && !h.charging) return { r: 255, g: 150, b: 0 };
     return null;
   }
+  /** Load the new version (reloads the page): never while tracking, so a session is never cut. */
+  applyUpdate() { if (this.s.live.running) { this.toast('Stop tracking first, then update.'); return; } applyUpdate(); }
   /** Keep the display on while tracking (Android stops the camera when it goes off). */
   async _holdScreen(on) {
     try {

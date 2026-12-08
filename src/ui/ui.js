@@ -46,6 +46,7 @@ function Header() {
       <${Chip} state=${poseState} label="Pose" detail=${live.running ? `${live.activeVariant} · ${live.fps} fps · ${live.latency} ms` : live.loading ? 'loading…' : ''} />
       ${st.kilter && html`<${Chip} state=${boardState} label="Board" detail=${b.state === 'connected' ? b.name : ''} />`}
     </div>
+    ${st.update && !live.running && html`<button class="btn primary" title="A new version is installed: load it now" onClick=${() => app.applyUpdate()}>Update</button>`}
     ${live.running && html`<button class="btn ghost" title="Wall mode: black screen, the wall shows everything (faster, saves battery)" onClick=${() => app.setLive({ screen: live.screen === 'wall' ? 'camera' : 'wall' })}>${live.screen === 'wall' ? 'Show camera' : 'Wall mode'}</button>`}
     ${st.device.id === 'mobile' && html`<button class="btn ghost" title="Fullscreen also locks the screen orientation while tracking" onClick=${() => app.toggleFullscreen()}>${st.fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>`}
     <div class=${`badge ${badge.toLowerCase()}`}>${(badge === 'LIVE' || badge === 'GAMES') && html`<i></i>`}${badge}</div>

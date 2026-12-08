@@ -113,6 +113,26 @@ const hr = await page.evaluate(async () => {
 console.log('   full-res capture', JSON.stringify(hr));
 check('detection photo in 1080p, back to 720p, corners unchanged', hr.kind === 'camera' && hr.w0 === 1280 && hr.max === 1920 && hr.w1 === 1280 && hr.same);
 
+// offline: after the first visit the app starts without network (service worker + precache)
+await page.waitForFunction(() => navigator.serviceWorker?.controller || navigator.serviceWorker?.ready.then(() => true), null, { timeout: 60000 });
+await page.evaluate(() => navigator.serviceWorker.ready);
+await page.reload(); await page.waitForFunction(() => window.__bv?.s.ready, null, { timeout: 15000 });
+await page.waitForFunction(async () => { const ks = await caches.keys(); if (!ks.length) return false; const c = await caches.open(ks[0]); return !!(await c.match('models/pose_lite.task')); }, null, { timeout: 120000, polling: 1000 });
+const manifest = await page.evaluate(async () => { const l = document.querySelector('link[rel=manifest]'); const m = await (await fetch(l.href)).json(); return { display: m.display, icons: m.icons.map((i) => i.sizes) }; });
+check('installable: manifest with fullscreen and 192/512 icons', manifest.display === 'fullscreen' && manifest.icons.includes('192x192') && manifest.icons.includes('512x512'));
+await ctx.setOffline(true);
+await page.reload();
+const off = await page.waitForFunction(() => window.__bv?.s.ready, null, { timeout: 20000 }).then(() => true, () => false);
+check('starts offline after the first visit', off);
+if (off) {
+  await page.click('text=Demo'); await page.click('text=Start demo wall');
+  check('demo wall runs offline', await page.waitForFunction(() => window.__bv.s.cam.status === 'on', null, { timeout: 15000 }).then(() => true, () => false));
+  const lite = await page.evaluate(async () => (await fetch('models/pose_lite.task')).ok);
+  check('lite pose model available offline', lite);
+}
+await ctx.setOffline(false);
+await shot('08-offline');
+
 console.log('\nconsole errors:', logs.length ? '\n' + logs.slice(0, 10).join('\n') : 'none');
 check('no page errors', !logs.some((l) => l.startsWith('PAGEERROR')));
 await browser.close();
