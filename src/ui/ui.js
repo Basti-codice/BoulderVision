@@ -46,6 +46,8 @@ function Header() {
       <${Chip} state=${poseState} label="Pose" detail=${live.running ? `${live.activeVariant} · ${live.fps} fps · ${live.latency} ms` : live.loading ? 'loading…' : ''} />
       ${st.kilter && html`<${Chip} state=${boardState} label="Board" detail=${b.state === 'connected' ? b.name : ''} />`}
     </div>
+    ${live.running && html`<button class="btn ghost" title="Wall mode: black screen, the wall shows everything (faster, saves battery)" onClick=${() => app.setLive({ screen: live.screen === 'wall' ? 'camera' : 'wall' })}>${live.screen === 'wall' ? 'Show camera' : 'Wall mode'}</button>`}
+    ${st.device.id === 'mobile' && html`<button class="btn ghost" title="Fullscreen also locks the screen orientation while tracking" onClick=${() => app.toggleFullscreen()}>${st.fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>`}
     <div class=${`badge ${badge.toLowerCase()}`}>${(badge === 'LIVE' || badge === 'GAMES') && html`<i></i>`}${badge}</div>
     <div class="tabs"><button class=${st.mode === 'setup' ? 'on' : ''} onClick=${() => app.leaveLive()}>Setup</button><button class=${st.mode === 'live' ? 'on' : ''} onClick=${() => app.openLive()}>Live</button><button class=${st.mode === 'games' ? 'on' : ''} onClick=${() => app.openGames()}>Games</button></div>
   </header>`;
@@ -93,6 +95,7 @@ function CameraStep() {
     <${Seg} value=${tab} onChange=${setTab} options=${[{ id: 'cam', label: 'Camera' }, { id: 'file', label: 'Photo / video' }, { id: 'demo', label: 'Demo' }]} />
     ${tab === 'cam' && html`<div>
       <p class="hint">Any device that shows up as a camera works: USB webcams, a phone with a webcam app (Iriun Webcam, DroidCam, Camo, Windows 11 Phone Link), Continuity Camera, OBS Virtual Camera.</p>
+      ${st.device.id === 'mobile' && html`<${Seg} value=${cam.deviceId ? '' : cam.lens} onChange=${(v) => app.setLens(v)} options=${[{ id: 'back', label: 'Back camera' }, { id: 'front', label: 'Front camera' }]} />`}
       <label class="field"><span>Camera</span><select value=${cam.deviceId} onChange=${(e) => app.useCamera(e.target.value)}><option value="">Default camera</option>${cam.devices.map((d) => html`<option value=${d.id}>${d.label}</option>`)}</select></label>
       <label class="field"><span>Resolution</span><select value=${cam.res} onChange=${(e) => app.setRes(+e.target.value)}><option value="720">720p (fast)</option><option value="1080">1080p (recommended)</option><option value="2160">4K (if supported)</option></select></label>
       <${Btn} kind="primary wide" onClick=${() => app.useCamera()}>${cam.kind === 'camera' ? 'Restart camera' : 'Start camera'}<//>
@@ -100,6 +103,9 @@ function CameraStep() {
     ${tab === 'file' && html`<div><p class="hint">Use a video or photo of the wall instead of a live camera. Great for trying the app away from the gym.</p><${Btn} kind="primary wide" onClick=${() => fileRef.current.click()}>Choose video or photo…<//><input ref=${fileRef} type="file" accept="video/*,image/*" hidden onChange=${(e) => e.target.files[0] && app.useFile(e.target.files[0])} /></div>`}
     ${tab === 'demo' && html`<div><p class="hint">A simulated wall with a virtual LED board and a virtual climber. Walks through the complete workflow without any hardware.</p><${Btn} kind="primary wide" onClick=${() => app.startDemo()}>Start demo wall<//></div>`}
     ${cam.error && html`<div class="note bad">${cam.error}</div>`}
+    <${Section} title="Device" hint="Phone: light pose model, 720p, 20 pose frames per second, black screen while tracking, display kept on. Applies from the next start of tracking.">
+      <${Seg} value=${st.device.choice} onChange=${(v) => app.setDevice(v)} options=${[{ id: 'auto', label: `Auto (${st.device.id === 'mobile' ? 'phone' : 'PC'})` }, { id: 'pc', label: 'PC' }, { id: 'mobile', label: 'Phone' }]} />
+    <//>
     <${Section} title="Camera mount">
       <label class="check"><input type="checkbox" checked=${st.fixedCamera} onChange=${(e) => app.setFixedCamera(e.target.checked)} /><span>Fixed mount (tripod stays put)</span></label>
       <p class="hint">On: corners and holds are kept when you load another picture, so a re-detect refines them. Off: every new photo or video starts a fresh setup.</p>

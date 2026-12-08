@@ -23,6 +23,7 @@ import { isLiveMode } from './modes.js';
 import { rng } from '../core/rng.js';
 import pkg from '../../package.json';
 import { DemoWorld, DemoPose } from '../sim/demo.js';
+import { resolveProfile, searchRotations, DEVICE_CHOICES } from '../core/device.js';
 import * as profiles from '../store/profiles.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -35,12 +36,13 @@ const GAME_LED_INTERVAL_MS = 120;  // minimum time between LED frames (Bluetooth
 export const store = createStore({
   ready: false, profiles: [], profileId: null, profileName: 'My wall', saved: true,
   kilter: false, mode: 'setup', step: 'camera', demo: false,
+  device: { choice: 'auto', id: 'pc' }, fullscreen: false,
   wall: { wm: 3.6, hm: 3.6 }, corners: null, fixedCamera: false,
-  cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
+  cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', lens: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
   holds: [], tool: 'select', selected: null, numbering: 'rows', numberStart: 1, canUndo: false, canRedo: false,
   detect: { sensitivity: 0.5, contrast: 0.25, minDia: 0, maxDia: 30, showUncertain: false, effMin: 0, busy: false, hasAnalysis: false, message: '' },
   board: { state: 'idle', name: '', ledCount: 1024, leds: [], rejected: 0, testing: null, scan: { running: false, progress: 0, message: '', result: null, verify: null }, align: { running: false, message: '' } },
-  live: { footUp: 0, handUp: 0, parallax: 0, contact: sanitizeContact({}), timing: null, running: false, loading: false, variant: 'auto', activeVariant: '', delegate: '', fps: 0, latency: 0, person: false, contacts: { LH: null, RH: null, LF: null, RF: null }, tolCm: 2.5, facing: 'wall', swapLR: false, lightBoard: false, error: '' },
+  live: { footUp: 0, handUp: 0, parallax: 0, contact: sanitizeContact({}), timing: null, running: false, loading: false, variant: 'auto', activeVariant: '', delegate: '', fps: 0, latency: 0, person: false, contacts: { LH: null, RH: null, LF: null, RF: null }, tolCm: 2.5, facing: 'wall', swapLR: false, lightBoard: false, screen: 'camera', error: '' },
   outputs: { ws: { url: 'ws://localhost:8765', state: 'off', detail: '' }, serial: { state: 'off', detail: '' } },
   session: { recording: false, events: 0, duration: 0, replayT: null, playing: false, summary: null },
   toast: null, ui: { labels: true, grid: true },
@@ -68,7 +70,12 @@ class App {
     this.meter = new LatencyMeter(); this._lastStepAt = 0; this._timingAt = 0; this._filterOpts = resolveContact(this.s.live.contact).filter;
     this.showLit = null; this.showZones = null; this.showMarks = null; this.showLeds = null; this.game = null; this.games = new GamesController(this); this._ledSig = null; this._ledNext = null; this._ledBusy = false;
     this.source.addEventListener('change', () => this._camChanged());
-    this._lastUi = 0;
+    this._lastUi = 0; this._lastPoseAt = 0; this._wakeLock = null;
+    this.profile = resolveProfile('auto');
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.s.live.running) this._holdScreen(true); });
+      document.addEventListener('fullscreenchange', () => this.set({ fullscreen: !!document.fullscreenElement }));
+    }
   }
   get s() { return store.get(); }
   set(p) { store.set(p); }
@@ -80,9 +87,12 @@ class App {
   // ---------- lifecycle ----------
   async init() {
     const st = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    const choice = DEVICE_CHOICES.includes(st.device) ? st.device : 'auto';
+    const prof = this.profile = resolveProfile(choice);
     this.set({
-      cam: { ...this.s.cam, res: st.res || 1080, deviceId: st.deviceId || '' },
-      live: { ...this.s.live, tolCm: st.tolCm ?? 2.5, facing: st.facing || 'wall', variant: st.variant || 'auto', footUp: st.footUp ?? 0, handUp: st.handUp ?? 0, parallax: st.parallax ?? 0, contact: sanitizeContact(st.contact) },
+      device: { choice, id: prof.id },
+      cam: { ...this.s.cam, res: st.res || prof.camRes, deviceId: st.deviceId || '', lens: st.lens ?? (prof.id === 'mobile' ? 'back' : '') },
+      live: { ...this.s.live, screen: st.screen || prof.screen, tolCm: st.tolCm ?? 2.5, facing: st.facing || 'wall', variant: st.variant || 'auto', footUp: st.footUp ?? 0, handUp: st.handUp ?? 0, parallax: st.parallax ?? 0, contact: sanitizeContact(st.contact) },
       outputs: { ...this.s.outputs, ws: { ...this.s.outputs.ws, url: st.wsUrl || this.s.outputs.ws.url } },
     });
     this.games.load();
@@ -96,7 +106,7 @@ class App {
   }
   saveSettings() {
     const { cam, live, outputs } = this.s;
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ res: cam.res, deviceId: cam.deviceId, tolCm: live.tolCm, facing: live.facing, variant: live.variant, footUp: live.footUp, handUp: live.handUp, parallax: live.parallax, contact: live.contact, wsUrl: outputs.ws.url }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ device: this.s.device.choice, res: cam.res, deviceId: cam.deviceId, lens: cam.lens, screen: live.screen, tolCm: live.tolCm, facing: live.facing, variant: live.variant, footUp: live.footUp, handUp: live.handUp, parallax: live.parallax, contact: live.contact, wsUrl: outputs.ws.url }));
   }
 
   // ---------- main loop ----------
@@ -104,7 +114,9 @@ class App {
     const fresh = this.source.tick(now);
     if (this.s.show.running) this._showTick(now);
     if (this.game) this.games.tick(now);
-    if (fresh && this.tracking && this.engine && !this.poseBusy) this._liveStep(now);
+    // phone profile: a fixed pose rate below the maximum (sustainable without thermal throttling); the PC runs at frame rate
+    const due = !this.profile.poseHz || now - this._lastPoseAt >= 1000 / this.profile.poseHz - 4;
+    if (fresh && due && this.tracking && this.engine && !this.poseBusy) { this._lastPoseAt = now; this._liveStep(now); }
   }
 
   // ---------- geometry ----------
@@ -193,7 +205,41 @@ class App {
   }
   useCamera(deviceId) {
     this.set({ cam: { ...this.s.cam, deviceId: deviceId ?? this.s.cam.deviceId } }); this.saveSettings();
-    return this._startSource(() => this.source.useCamera(this.s.cam.deviceId, this.s.cam.res), 'Camera');
+    return this._startSource(() => this.source.useCamera(this.s.cam.deviceId, this.s.cam.res, this.s.cam.lens), 'Camera');
+  }
+  /** Phones: back or front camera by facing direction (clears a specific camera choice). The view changes: re-align. */
+  async setLens(lens) {
+    const changed = lens !== this.s.cam.lens || !!this.s.cam.deviceId;
+    this.set({ cam: { ...this.s.cam, lens, deviceId: '' } }); this.saveSettings();
+    await this.useCamera('');
+    if (changed && this.s.cam.status === 'on' && this.holds.some((h) => !h.ghost)) this.toast('New camera view: align the corners again (Auto-align with LEDs keeps the holds).');
+  }
+  /** PC / phone defaults ('auto' detects). Model, frame rate cap and screen apply from the next start of tracking. */
+  setDevice(choice) {
+    if (!DEVICE_CHOICES.includes(choice)) return;
+    this.profile = resolveProfile(choice);
+    this.set({ device: { choice, id: this.profile.id } }); this.saveSettings();
+  }
+  async toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) { await document.exitFullscreen(); return; }
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      if (this.s.live.running) this._lockOrientation(true);
+    } catch (e) { this.toast(`Fullscreen not available: ${e.message}`, 'error'); }
+  }
+  /** Keep the display on while tracking (Android stops the camera when it goes off). */
+  async _holdScreen(on) {
+    try {
+      if (on && this.profile.wakeLock && navigator.wakeLock && !this._wakeLock) { this._wakeLock = await navigator.wakeLock.request('screen'); this._wakeLock.addEventListener?.('release', () => { this._wakeLock = null; }); }
+      else if (!on && this._wakeLock) { const w = this._wakeLock; this._wakeLock = null; await w.release(); }
+    } catch (e) { this.log('device', `wake lock: ${e.message}`); }
+    if (on) this._lockOrientation(true); else this._lockOrientation(false);
+  }
+  /** A turn of the phone would change the frame size and break the calibration: freeze the current orientation (fullscreen only). */
+  async _lockOrientation(on) {
+    const o = typeof screen !== 'undefined' ? screen.orientation : null;
+    if (!o || !this.profile.lockOrientation) return;
+    try { if (on) await o.lock(o.type); else o.unlock(); } catch { /* needs fullscreen or an installed app: the hint in the UI says so */ }
   }
   useFile(file) { return this._startSource(() => this.source.useFile(file), 'File'); }
   setRes(res) { this.set({ cam: { ...this.s.cam, res } }); this.saveSettings(); if (this.s.cam.kind === 'camera') this.useCamera(); }
@@ -746,7 +792,7 @@ class App {
       if (this.s.demo) { this.engine = new DemoPose(this.world); this.world.climber = true; this.world.t0 = null; }
       else {
         if (!this.engine || this.engine instanceof DemoPose) this.engine = new PoseEngine();
-        await this.engine.load(variant === 'auto' ? 'heavy' : variant);
+        await this.engine.load(variant === 'auto' ? this.profile.autoVariant : variant);
       }
       if (token !== this._liveToken) return; // stopped while the model was loading
       const l = this.s.live; // read after the await: settings changed while the model loaded must count
@@ -760,6 +806,7 @@ class App {
       this.source.alwaysFresh = true;
       this.set({ live: { ...this.s.live, loading: false, running: true, activeVariant: this.engine.variant, delegate: this.engine.delegate }, session: { recording: true, events: 0, duration: 0, replayT: null, playing: false, summary: null } });
       if (this.kilterSink) this.kilterSink.setEnabled(this.s.live.lightBoard && !!this.board?.connected && !this.game); // a running game draws the limbs itself
+      this._holdScreen(true);
     } catch (e) {
       console.error(e);
       this.set({ mode: 'setup', live: { ...this.s.live, loading: false, running: false, error: e.message } });
@@ -777,6 +824,7 @@ class App {
     this.source.alwaysFresh = false;
     this.liveDraw = null; this.liveBody = null;
     this.tracker = null; // a game or the wall test must not show the old session's last contacts
+    this._holdScreen(false);
     try { await this.kilterSink?.setEnabled(false); } catch { /* ignore */ }
   }
   leaveLive() { this.stopLive(); this.set({ mode: 'setup' }); }
@@ -795,7 +843,7 @@ class App {
     this.set({ live: { ...this.s.live, variant: v } }); this.saveSettings();
     if (this.s.live.running && !this.s.demo) {
       this.set({ live: { ...this.s.live, loading: true } });
-      try { await this.engine.load(v === 'auto' ? 'heavy' : v); this.set({ live: { ...this.s.live, loading: false, activeVariant: this.engine.variant, delegate: this.engine.delegate } }); }
+      try { await this.engine.load(v === 'auto' ? this.profile.autoVariant : v); this.set({ live: { ...this.s.live, loading: false, activeVariant: this.engine.variant, delegate: this.engine.delegate } }); }
       catch (e) { this.set({ live: { ...this.s.live, loading: false } }); this.toast(e.message, 'error'); }
     }
   }
@@ -886,7 +934,8 @@ class App {
     const searchRot = (r) => {
       let best = null;
       // every rotation costs one inference: on a slow machine only try the current one most of the time
-      const rots = this._lat > 45 && (this._searchN = (this._searchN || 0) + 1) % 6 ? [this._rot || 0] : [0, 90, -90];
+      this._searchN = (this._searchN || 0) + 1;
+      const rots = this.profile.searchRotations < 3 ? searchRotations(this.profile, this._searchN, this._rot || 0) : this._lat > 45 && this._searchN % 6 ? [this._rot || 0] : [0, 90, -90];
       for (const rot of rots) {
         const pk = pickClimber(this.engine.detect(this.source.canvas, now, r, rot, true), quad, this.prevPerson);
         if (pk) { const sc = limbQuality(pk.pose.lm) + pk.pose.lm.filter((q) => q.v > 0.3).length * 0.01 + (rot === (this._rot || 0) ? 0.1 : 0); // bias: do not flip rotation for small gains
@@ -1001,6 +1050,7 @@ class App {
       format: 'bouldervision-debug', version: 1, createdAt: new Date().toISOString(),
       app: { version: pkg.version },
       environment: {
+        deviceProfile: { choice: s.device.choice, id: this.profile.id, poseHz: this.profile.poseHz, screen: s.live.screen, lens: s.cam.lens, wakeLock: !!this._wakeLock },
         userAgent: navigator.userAgent, language: navigator.language, hardwareConcurrency: navigator.hardwareConcurrency, deviceMemoryGB: navigator.deviceMemory ?? null,
         screen: `${screen.width}x${screen.height}@${devicePixelRatio}`, secureContext: window.isSecureContext, online: navigator.onLine,
         gpu: this._gpuInfo(), webBluetooth: !!navigator.bluetooth, webSerial: 'serial' in navigator,

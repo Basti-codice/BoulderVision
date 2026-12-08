@@ -76,9 +76,37 @@ export class Stage {
   toScreen(v, x, y) { return [x * v.k + v.tx, y * v.k + v.ty]; }
   pos(e) { const r = this.el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 
+  /**
+   * Wall mode (live / games): no camera picture and no overlays, only a few status lines on black. The wall itself shows
+   * everything; skipping the WebGL warp and the overlays leaves the GPU to the pose model and saves battery on OLED.
+   * Redrawn only when the text changes.
+   */
+  drawWallScreen(ctx, s) {
+    const l = s.live, g = s.game;
+    const lines = [
+      'Wall mode',
+      l.person ? `Climber tracked · ${l.fps} fps` : `Looking for the climber · ${l.fps} fps`,
+      `${l.activeVariant || 'pose'} model · ${s.board.state === 'connected' ? 'board connected' : 'no board'}`,
+      g.active && g.state ? `${g.current} · score ${g.state.score ?? 0}${g.state.lives != null ? ` · lives ${g.state.lives}` : ''}` : '',
+    ].filter(Boolean);
+    const key = `${this.w}x${this.h}|${lines.join('|')}`;
+    if (key === this._wallText) return;
+    this._wallText = key;
+    this.raw.style.display = 'none'; this.gl.style.display = 'none'; this.pip.style.display = 'none'; this.el.dataset.mode = 'wallscreen';
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, this.w, this.h);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const big = Math.max(18, Math.min(34, this.w / 14)), y0 = this.h / 2 - (lines.length - 1) * big * 0.75;
+    lines.forEach((t, i) => { ctx.fillStyle = i ? '#8b96a5' : '#e6edf3'; ctx.font = `${i ? 400 : 600} ${i ? Math.round(big * 0.6) : big}px system-ui, sans-serif`; ctx.fillText(t, this.w / 2, y0 + i * big * 1.5); });
+    ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+  }
+
   // ---------- drawing ----------
   draw() {
-    const s = this.store.get(), app = this.app, mode = this.mode(s), ctx = this.octx;
+    const s = this.store.get(), app = this.app, ctx = this.octx;
+    if (isLiveMode(s) && s.live.running && s.live.screen === 'wall') { this.drawWallScreen(ctx, s); return; }
+    this._wallText = null;
+    const mode = this.mode(s);
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); ctx.clearRect(0, 0, this.w, this.h);
     const useSnap = mode === 'wall' && s.mode === 'setup' && s.step === 'holds' && app.snapshotValid;
     const showRaw = mode === 'raw', showGL = mode === 'wall' && !useSnap && app.source.active && this.warper.ok && !!app.Himg2wall;

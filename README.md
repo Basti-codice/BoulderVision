@@ -20,6 +20,14 @@ A phone works as the camera through a webcam app (Iriun Webcam, DroidCam, Camo, 
 No hardware at hand? Open the app, choose **Camera → Demo → Start demo wall**. It runs the complete workflow with a
 simulated wall, a virtual LED board and a virtual climber.
 
+## Phone (Android, Chrome)
+
+The app detects a phone and switches to a **phone profile** (Camera step → *Device* to override): back or front camera,
+720p, the lite pose model, a fixed 20 pose frames per second (a constant load the phone can sustain without throttling),
+one crop rotation per frame while searching, a black *wall mode* screen while tracking (the wall shows everything; *Show
+camera* in the header brings the picture back), and the display is kept on. *Fullscreen* also locks the screen
+orientation while tracking. The PC profile is the behaviour the app always had. Profile code: `src/core/device.js`.
+
 ## Workflow
 
 | Step | What happens |
@@ -113,6 +121,7 @@ Contact events go to WebSocket, Web Serial (Arduino) and the board. See [docs/OU
 npm test                         # unit tests (protocol, geometry, hold detection, LED decoding, contact logic)
 npm run build && npx vite preview --port 4173 &
 npm run e2e                      # drives the demo world in headless Chromium (needs Playwright)
+npm run e2e:mobile               # the same demo world as a Pixel 7 (phone profile)
 ```
 
 Before using it on a real board, go through [docs/HARDWARE-CHECKLIST.md](docs/HARDWARE-CHECKLIST.md).

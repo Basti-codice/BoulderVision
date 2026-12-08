@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview --host",
     "test": "node --test tests/unit/*.test.js",
-    "e2e": "node tests/e2e/smoke.mjs"
+    "e2e": "node tests/e2e/smoke.mjs",
+    "e2e:mobile": "node tests/e2e/mobile.mjs"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.2.2",
