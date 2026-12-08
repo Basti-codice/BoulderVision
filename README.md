@@ -84,6 +84,24 @@ Run the Holds step first: the scan assigns LEDs to detected holds.
 * **Export**: annotated image (PNG with numbered holds), hold list (CSV), hold map (JSON with LED map), and the complete
   board file (re-importable from the profile menu).
 
+## Bluetooth speed (Board step)
+
+The board protocol is slow by default: 20-byte packets with an 8 ms pause, and every frame also carries black entries for
+LEDs that went off, because it is not known whether a board *replaces* its display with each frame or *merges* new LEDs
+into it. These **safe settings** work on every board.
+
+* **Test the link (once per board)**: after the LED scan, the camera checks (about a minute, wall free, camera still)
+  1. whether the board replaces or merges frames (LEDs A on, then a frame with only B: is A still lit?),
+  2. the largest packet (20 / 60 / 120 / 180 / 240 bytes) after which a big frame still shows correctly,
+  3. the shortest pause between packets (8 / 4 / 2 / 0 ms) at which a burst of frames still ends correct.
+  The result is stored per board name and used on every later connect. *Back to safe settings* forgets it.
+  Logic in `src/board/linktest.js` (unit tested against simulated replacing / merging / packet-limited boards).
+* Colours are reduced to the board's 3-3-2 bit depth before comparing, so frames that look the same on the wall are not
+  sent again. In *replace* mode no black entries are needed, in *merge* mode only changed LEDs are sent.
+* **Measure wall speed**: frames per second with game-like frames, and (with a camera) how long until an LED is seen.
+* While live, the debug report gets one `endurance` line per minute (fps, pose and LED timing, battery, heat warning,
+  Bluetooth errors), for long sessions on the phone.
+
 ## Games (own "Games" area)
 
 Three games use the whole body and the hand/foot contacts: **Coins** (grab lit coin holds with your hands, combo, golden coins),

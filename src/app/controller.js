@@ -13,7 +13,8 @@ import { numberHolds } from '../core/numbering.js';
 import { analyzeWall, segmentHolds, filterHolds, fitHoldAt } from '../cv/holds.js';
 import { scanLayout, spotImage, brightestSpot } from '../cv/calibrate.js';
 import { holdRegions, regionMeans, decodeHolds, orphanSpots, estimateShift, pathCheck, planProbes, evaluateProbe, confirmPlan, evaluateConfirm, DEFAULT_RING_CM } from '../cv/ledmap.js';
-import { AuroraBoard, BleTransport } from '../board/aurora.js';
+import { AuroraBoard, BleTransport, SAFE_LINK, normalizeLink } from '../board/aurora.js';
+import { runLinkTest, runSpeedTest, pickTestHolds, MIN_TEST_LEDS } from '../board/linktest.js';
 import { PoseEngine, SKELETON, pickClimber, limbPoints, limbQuality, SideGuard, VARIANTS } from '../pose/pose.js';
 import { Bus, WebSocketSink, SerialSink, KilterSink, SessionRecorder, download, downloadBlob } from '../outputs/sinks.js';
 import { showFrame, ROLES } from '../outputs/lightshow.js';
@@ -34,6 +35,7 @@ const SETTINGS_KEY = 'bv.settings';
 const MAX_SHOW_LEDS = 36;
 const MAX_PROBE_FRAMES = 40;       // per probing round: unusual boards must not turn the scan into an endless search
 const GAME_LED_INTERVAL_MS = 120;  // minimum time between LED frames (Bluetooth is slow)
+const ENDURANCE_LOG_MS = 60_000;   // live: one 'endurance' log line per minute (debug report)
 const WALL_SHOW_LEDS = 60;         // "show on the wall": LEDs per band (one Bluetooth message, safe current)
 const WALL_SHOW_MS = 3000;         // how long each band stays lit
 
@@ -45,7 +47,7 @@ export const store = createStore({
   cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', lens: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
   holds: [], tool: 'select', selected: null, numbering: 'rows', numberStart: 1, canUndo: false, canRedo: false,
   detect: { sensitivity: 0.5, contrast: 0.25, minDia: 0, maxDia: 30, showUncertain: false, effMin: 0, busy: false, hasAnalysis: false, message: '' },
-  board: { state: 'idle', name: '', ledCount: 1024, leds: [], rejected: 0, testing: null, scan: { running: false, progress: 0, message: '', result: null, verify: null }, align: { running: false, message: '' } },
+  board: { state: 'idle', name: '', ledCount: 1024, leds: [], rejected: 0, testing: null, scan: { running: false, progress: 0, message: '', result: null, verify: null }, align: { running: false, message: '' }, link: null, linkTest: { running: false, progress: 0, message: '', result: null }, speed: { running: false, message: '', result: null } },
   live: { footUp: 0, handUp: 0, parallax: 0, contact: sanitizeContact({}), timing: null, running: false, loading: false, variant: 'auto', activeVariant: '', delegate: '', fps: 0, latency: 0, person: false, contacts: { LH: null, RH: null, LF: null, RF: null }, tolCm: 2.5, facing: 'wall', swapLR: false, lightBoard: false, screen: 'camera', error: '' },
   outputs: { ws: { url: 'ws://localhost:8765', state: 'off', detail: '' }, serial: { state: 'off', detail: '' } },
   session: { recording: false, events: 0, duration: 0, replayT: null, playing: false, summary: null },
@@ -618,11 +620,24 @@ class App {
   setFixedCamera(on) { this.set({ fixedCamera: !!on }); this.saveSoon(); }
   endEdit() { this._rebind(); this._renumber(); this.commit(); }
 
+  /** One line per minute while live: enough to see heat, battery and Bluetooth drift over a 30-45 min session. */
+  _logEndurance(now, fps) {
+    this._enduranceAt = now;
+    this._liveSince ??= now;
+    const st = (k) => { const v = this.meter.stats(k); return v ? [v.median, v.p95] : null; };
+    this.log('endurance', {
+      min: Math.round((now - this._liveSince) / 60000), fps, poseMs: st('pose'), ledMs: st('led'), ledWriteMs: st('ledWrite'), ledFrameMs: st('ledFrame'),
+      battery: this.s.health.battery, charging: this.s.health.charging, throttled: this.s.health.throttled, game: this.game?.id ?? null,
+      ble: this.board ? { state: this.board.state, delay: this.board.delay, ...this.board.stats } : null,
+    });
+  }
+
   // ---------- board ----------
   _wireBoard() {
     this.board.addEventListener('status', (e) => {
       this.log('board', { state: e.detail.state, name: e.detail.name, detail: e.detail.detail });
       this.set({ board: { ...this.s.board, state: e.detail.state, name: e.detail.name } });
+      if (e.detail.state === 'connected') this._applyStoredLink();
       if (e.detail.state === 'disconnected' && this.tracking && !this._reconnecting && !this._manualDisc) this._autoReconnect();
       if (e.detail.state === 'disconnected' && this.game && !this._manualDisc) this.sound.play('alarm'); // the wall went dark: only the phone can say so
     });
@@ -660,12 +675,136 @@ class App {
 
   /** Only one board job (scan / auto-align) at a time; the camera lock taken for it is released afterwards. */
   async _exclusive(fn) {
-    if (this._busyBoard || this.s.board.scan.running || this.s.board.align.running) { this.toast('Another board operation is still running.'); return; }
+    if (this._busyBoard || this.s.board.scan.running || this.s.board.align.running || this.s.board.linkTest.running || this.s.board.speed.running) { this.toast('Another board operation is still running.'); return; }
     this._busyBoard = true;
     const wasLocked = this.s.cam.locked;
     try { await fn(); } finally { this._busyBoard = false; if (!wasLocked && this.s.cam.locked) await this.lockCamera(false); }
   }
   scanLeds() { return this._exclusive(() => this._scanLeds()); }
+  testBoardLink() { return this._exclusive(() => this._testBoardLink()); }
+  measureWallSpeed() { return this._exclusive(() => this._measureWallSpeed()); }
+
+  // ---------- Bluetooth link (one-time test per board, settings kept per board name) ----------
+  _linkKey() { return `bv.link:${this.board?.t?.name || 'Board'}`; }
+  _applyStoredLink() {
+    let link = null;
+    try { link = JSON.parse(localStorage.getItem(this._linkKey()) || 'null'); } catch { /* ignore */ }
+    this.board.configure(link ? normalizeLink(link) : SAFE_LINK);
+    if (this.s.demo) this.board.delay = 0;
+    this.set({ board: { ...this.s.board, link } });
+    this.log('board', { link: link ? normalizeLink(link) : 'safe (not tested)' });
+  }
+  resetBoardLink() {
+    try { localStorage.removeItem(this._linkKey()); } catch { /* ignore */ }
+    this.board?.configure(SAFE_LINK);
+    this.set({ board: { ...this.s.board, link: null, linkTest: { running: false, progress: 0, message: '', result: null } } });
+    this.toast('Back to the safe Bluetooth settings.', 'ok');
+  }
+  cancelLinkTest() { this._abortLink = true; }
+  /**
+   * Find the fastest settings this board handles (board/linktest.js), checked on camera. Needs the LED scan, a still
+   * camera and a free wall. The result is stored per board name, so it runs once per board.
+   */
+  async _testBoardLink() {
+    const lt = (p) => this.set({ board: { ...this.s.board, linkTest: { ...this.s.board.linkTest, ...p } } });
+    if (!this.board?.connected) { this.toast('Connect the board first.', 'error'); return; }
+    if (!this.Himg2wall) { this.toast('Mark the wall corners first.', 'error'); return; }
+    const mapped = this.holds.filter((h) => !h.ghost && h.led != null && h.poly?.length);
+    const { RW, RH, pxPerCm } = this.wallDims;
+    const pick = pickTestHolds(mapped, 18 * pxPerCm, 120).map((i) => mapped[i]);
+    if (pick.length < MIN_TEST_LEDS) { this.toast('Scan the LEDs first: the link test needs holds with a known LED.', 'error'); return; }
+    this._abortLink = false;
+    lt({ running: true, progress: 0, message: 'Preparing…', result: null });
+    this.log('link', { start: true, testLeds: pick.length, board: this.board.t.name });
+    const before = { ...this.board.link };
+    try {
+      if (this.s.cam.kind === 'camera') await this.lockCamera(true);
+      const labels = holdRegions(pick, RW, RH, Math.round(DEFAULT_RING_CM * pxPerCm));
+      await this.board.allOff(); await sleep(500);
+      const dark = await this.captureWall(4);
+      const result = await runLinkTest({
+        board: this.board, leds: pick.map((h) => h.led),
+        settle: () => sleep(400),
+        observe: async () => Array.from(regionMeans(labels, pick.length, await this._captureSignal(dark, 2))),
+        progress: (message, progress) => lt({ running: true, message, progress }),
+        cancelled: () => this._abortLink,
+      });
+      const link = { ...normalizeLink(result), msPerFrame: result.msPerFrame, testedAt: new Date().toISOString(), board: this.board.t.name };
+      try { localStorage.setItem(this._linkKey(), JSON.stringify(link)); } catch { /* private mode: still used for this session */ }
+      if (this.s.demo) this.board.delay = 0;
+      this.set({ board: { ...this.s.board, link } });
+      lt({ running: false, progress: 1, message: 'Done', result });
+      this.log('link', { done: true, ...result });
+    } catch (e) {
+      this.board.configure(before);
+      try { await this.board.allOff(); } catch { /* ignore */ }
+      this.log('link', { failed: e.message });
+      lt({ running: false, message: e.message });
+      if (e.message !== 'Link test cancelled') this.toast(e.message, 'error');
+    }
+  }
+  /** Frames per second to the board with the current settings, plus (with a camera) how long until an LED is seen. */
+  async _measureWallSpeed() {
+    const sp = (p) => this.set({ board: { ...this.s.board, speed: { ...this.s.board.speed, ...p } } });
+    if (!this.board?.connected) { this.toast('Connect the board first.', 'error'); return; }
+    const positions = this.s.board.leds.length >= 4 ? this.s.board.leds.map((l) => l.pos) : Array.from({ length: 200 }, (_, i) => i);
+    sp({ running: true, message: 'Sending frames…', result: null });
+    try {
+      const result = await runSpeedTest(this.board, positions, { progress: (message) => sp({ message }) });
+      result.stats = { ...this.board.stats };
+      if (this.Himg2wall && (this.source.kind === 'camera' || this.s.demo)) {
+        sp({ message: 'Timing an LED on camera…' });
+        result.seen = await this._seenLatency().catch((e) => ({ error: e.message }));
+      }
+      sp({ running: false, message: '', result });
+      this.log('speed', result);
+    } catch (e) {
+      sp({ running: false, message: e.message });
+      this.log('speed', { failed: e.message });
+      this.toast(e.message, 'error');
+    }
+  }
+  /** Brightness of a small patch of the camera image around a wall point (cheap: no rectification). */
+  _patch(ix, iy, r = 4) {
+    const src = this.source, x0 = Math.max(0, Math.round(ix - r)), y0 = Math.max(0, Math.round(iy - r)), w = Math.min(src.width - x0, 2 * r + 1), h = Math.min(src.height - y0, 2 * r + 1);
+    if (w <= 0 || h <= 0) return 0;
+    const d = src.ctx.getImageData(x0, y0, w, h).data; let sum = 0;
+    for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+    return sum / (d.length / 4) / 3;
+  }
+  /**
+   * ms from sending one LED until the camera sees it (Bluetooth + board + camera delay), 5 tries on the best visible
+   * mapped hold. The camera part is roughly what the pose model also waits for, so this is the delay a climber feels.
+   */
+  async _seenLatency() {
+    const holds = this.holds.filter((h) => !h.ghost && h.led != null);
+    if (!holds.length || !this.Himg2wall) throw new Error('needs mapped LEDs');
+    const Hi = invert3(this.Himg2wall), { RW, RH } = this.wallDims;
+    const h = holds.slice().sort((a, b) => Math.hypot(a.cx - RW / 2, a.cy - RH / 2) - Math.hypot(b.cx - RW / 2, b.cy - RH / 2))[0];
+    // the ring of light sits around the hold: sample the brightest of a few points on its outline
+    const pts = (h.poly || [[h.cx, h.cy]]).filter((_, i, a) => i % Math.max(1, Math.floor(a.length / 8)) === 0).map(([x, y]) => applyH(Hi, x, y));
+    const read = () => pts.map(([x, y]) => this._patch(x, y));
+    const frame = async () => { const id = this.source.frameId; for (let i = 0; i < 200 && this.source.frameId === id; i++) await new Promise((r) => requestAnimationFrame(r)); };
+    const avg = async () => { const acc = pts.map(() => 0); for (let k = 0; k < 3; k++) { await frame(); read().forEach((v, i) => { acc[i] += v / 3; }); } return acc; };
+    await this.board.allOff(); await sleep(600); const off = await avg();
+    await this.board.setLeds([{ pos: h.led, r: 0, g: 255, b: 0 }]); await sleep(600); const on = await avg();
+    const best = on.map((v, i) => v - off[i]).reduce((b, v, i, a) => (v > a[b] ? i : b), 0);
+    if (on[best] - off[best] < 8) { await this.board.allOff(); throw new Error('the LED is not visible on camera'); }
+    const thr = off[best] + (on[best] - off[best]) / 2, ms = [];
+    for (let k = 0; k < 5; k++) {
+      await this.board.allOff(); await sleep(500);
+      const t0 = performance.now();
+      const send = this.board.setLeds([{ pos: h.led, r: 0, g: 255, b: 0 }]);
+      let t = null;
+      while (performance.now() - t0 < 2000) { await frame(); if (read()[best] > thr) { t = performance.now() - t0; break; } }
+      await send;
+      if (t != null) ms.push(Math.round(t));
+    }
+    await this.board.allOff();
+    if (!ms.length) throw new Error('the LED was never seen within 2 s');
+    ms.sort((a, b) => a - b);
+    return { medianMs: ms[Math.floor(ms.length / 2)], minMs: ms[0], maxMs: ms.at(-1), tries: ms.length, cameraFps: this.source.fps };
+  }
   autoAlign() { return this._exclusive(() => this._autoAlign()); }
 
   /**
@@ -895,6 +1034,7 @@ class App {
       this._filterOpts = rc.filter; this.meter.reset(); this._lastStepAt = 0;
       this.filters.clear(); this.prevPerson = null; this.track = null; this._lost = 99; this._tile = -1; this._rot = 0; this._lowq = 0; this.sideGuard = new SideGuard(); this._lat = 0; this._slow = 0; this.throttle.reset();
       this.recorder.start(performance.now());
+      this._liveSince = performance.now(); this._enduranceAt = 0;
       this.log('live', { start: true, variant: this.engine.variant, delegate: this.engine.delegate, holds: this.holds.length });
       this.source.alwaysFresh = true;
       this.set({ live: { ...this.s.live, loading: false, running: true, activeVariant: this.engine.variant, delegate: this.engine.delegate }, session: { recording: true, events: 0, duration: 0, replayT: null, playing: false, summary: null } });
@@ -1088,6 +1228,7 @@ class App {
       const fps = Math.round((this._poseFrames * 1000) / (now - this._poseT)); if (now - this._poseT > 1000) { this._poseFrames = 0; this._poseT = now; }
       this._lastUi = now;
       if (this.profile.poseHz && fps) { const th = this.throttle.update(now, fps); if (th !== this.s.health.throttled) { this.set({ health: { ...this.s.health, throttled: th } }); this.log('device', { throttled: th, baselineFps: Math.round(this.throttle.baseline) }); if (th) this.toast('The phone is getting hot and slows down. Take the case off, give it air or a break.', 'error'); } }
+      if (now - (this._enduranceAt || 0) > ENDURANCE_LOG_MS) this._logEndurance(now, fps);
       let timing = this.s.live.timing;
       if (now - this._timingAt > 1000) { this._timingAt = now; timing = { pose: this.meter.stats('pose')?.median ?? null, hold: this.meter.stats('hold')?.median ?? null, led: this.meter.stats('led')?.median ?? null }; }
       this.set({
@@ -1161,6 +1302,7 @@ class App {
         state: s.board.state, name: s.board.name, transport: t?.constructor?.name ?? null, ledRange: s.board.ledCount, ledsMapped: s.board.leds.length,
         confidenceHistogram: { '0-0.2': confBins[0], '0.2-0.4': confBins[1], '0.4-0.6': confBins[2], '0.6-0.8': confBins[3], '0.8-1': confBins[4] },
         lastScan: s.board.scan.result, bleChunkDelayMs: this.board?.delay ?? null, bleWithoutResponse: t?.fast !== false, lastLedUpdateMs: this.board?.lastMs ?? null,
+        link: this.board?.link ?? null, linkStored: s.board.link, linkTest: s.board.linkTest.result, speed: s.board.speed.result, bleStats: this.board?.stats ?? null,
       },
       live: { running: s.live.running, variant: s.live.variant, activeVariant: s.live.activeVariant, delegate: s.live.delegate, fps: s.live.fps, latencyMs: s.live.latency, toleranceCm: s.live.tolCm, footUpCm: s.live.footUp, handUpCm: s.live.handUp, perspective: s.live.parallax, facing: s.live.facing, swapLR: s.live.swapLR, contactSettings: s.live.contact, latency: this.meter.snapshot(), session: s.session.summary },
       profile: { name: s.profileName, kilter: s.kilter, numbering: s.numbering, numberStart: s.numberStart, routes: s.routes.items.length },

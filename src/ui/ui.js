@@ -213,6 +213,34 @@ function ShowPanel() {
   </div>`;
 }
 
+const MODE_TEXT = { safe: 'safe mode (works on every board)', replace: 'the board replaces frames', merge: 'the board merges frames' };
+/** One-time Bluetooth link test per board, and a speed measurement for the wall tests. */
+function LinkSection() {
+  const st = S((s) => s);
+  const b = st.board, lt = b.linkTest, sp = b.speed, connected = b.state === 'connected', link = b.link, res = lt.result, busy = b.scan.running || b.align.running || lt.running || sp.running;
+  const mapped = st.holds.filter((h) => !h.ghost && h.led != null).length;
+  return html`<${Section} title="Bluetooth speed" hint="Run the link test once per board: the camera checks which faster settings the board handles. Needs the LED scan, a free wall and a still camera. About a minute.">
+    <div class="card">${link
+      ? html`<div><b>Tested ${new Date(link.testedAt).toLocaleDateString()}:</b> ${MODE_TEXT[link.mode]}, packets ${link.chunk} bytes, pause ${link.delay} ms${link.msPerFrame != null ? `, ${link.msPerFrame} ms per frame` : ''}</div>`
+      : html`<span class="warn-t">Not tested yet: the safe settings are used (slow, but always correct).</span>`}</div>
+    ${lt.running
+      ? html`<div class="progress"><div style=${{ width: `${Math.round(lt.progress * 100)}%` }}></div></div><p class="hint center">${lt.message}</p><${Btn} kind="wide" onClick=${() => app.cancelLinkTest()}>Cancel<//>`
+      : html`<${Btn} kind="primary wide" disabled=${!connected || busy || mapped < 8} onClick=${() => app.testBoardLink()}>${link ? 'Test the link again' : 'Test the link (once per board)'}<//>`}
+    ${!lt.running && connected && mapped < 8 && html`<p class="hint">Scan the LEDs below first.</p>`}
+    ${!lt.running && lt.message && !res && html`<p class="hint center">${lt.message}</p>`}
+    ${res && html`<div class="card"><div><b>Result:</b> ${MODE_TEXT[res.mode]}, largest packet ${res.chunk} bytes, pause ${res.delay} ms (${res.visible} LEDs checked on camera)</div>
+      ${res.mode === 'safe' && html`<div class="warn-t">Replace or merge could not be told apart: the safe mode stays on. Check that nobody stands in front of the wall and test again.</div>`}</div>`}
+    <div class="row">
+      <${Btn} disabled=${!connected || busy} onClick=${() => app.measureWallSpeed()}>${sp.running ? 'Measuring…' : 'Measure wall speed'}<//>
+      ${link && html`<${Btn} disabled=${busy} onClick=${() => app.resetBoardLink()}>Back to safe settings<//>`}
+    </div>
+    ${sp.running && sp.message && html`<p class="hint center">${sp.message}</p>`}
+    ${sp.result && html`<div class="card"><div><b>${sp.result.fps} frames/s</b> to the wall, ${sp.result.medianMs} ms per frame (slowest 5%: ${sp.result.p95Ms} ms), ${sp.result.ledsPerFrame} LEDs</div>
+      ${sp.result.seen && (sp.result.seen.error ? html`<div class="hint">LED on camera: ${sp.result.seen.error}</div>` : html`<div>LED seen by the camera after <b>${sp.result.seen.medianMs} ms</b> (${sp.result.seen.minMs} to ${sp.result.seen.maxMs} ms, includes the camera's own delay)</div>`)}
+      <div class="hint">Settings: ${MODE_TEXT[sp.result.link.mode]}, ${sp.result.link.chunk} bytes, ${sp.result.link.delay} ms.</div></div>`}
+  <//>`;
+}
+
 function BoardStep() {
   const st = S((s) => s);
   const b = st.board, sc = b.scan, connected = b.state === 'connected', res = sc.result;
@@ -222,6 +250,7 @@ function BoardStep() {
       <div class="card row between"><div><${Dot} state=${connected ? 'ok' : b.state === 'connecting' ? 'warn' : 'off'} /> ${connected ? b.name : b.state === 'connecting' ? 'Connecting…' : 'Not connected'}</div>
       ${connected ? html`<${Btn} onClick=${() => app.disconnectBoard()}>Disconnect<//>` : html`<${Btn} kind="primary" onClick=${() => app.connectBoard()}>Connect board<//>`}</div>
     <//>
+    <${LinkSection} />
     <${Section} title="Find LED positions" hint="Every LED lights in a coded pattern while the camera watches. This assigns each hold its LED and takes about a minute. Keep the wall free of people.">
       <label class="field"><span>LED positions to test: 0 to ${b.ledCount - 1}</span><${EditField} type="number" min="16" max="4096" value=${b.ledCount} onCommit=${(v) => app.setLedCount(v)} /></label>
       <p class="hint">The default covers every Kilter board. Only raise it if the scan reports LEDs near the end of the range. About ${Math.round(2 * Math.ceil(Math.sqrt(b.ledCount)) * 0.9)} seconds.</p>

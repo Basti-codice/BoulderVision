@@ -11,7 +11,24 @@ export const UART_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 
 const CMD_ONLY = 84, CMD_FIRST = 82, CMD_MIDDLE = 81, CMD_LAST = 83;
 export const MAX_LEDS_PER_FRAME = 84;
-const CHUNK_SIZE = 20;
+
+/**
+ * How the app talks to one board. 'safe' works on every board but is the slowest; the faster settings are only used
+ * after the one-time link test (board/linktest.js) has seen on camera that this board handles them.
+ *   mode  'safe'    full state + black entries for LEDs that went off (correct whether the board replaces or merges)
+ *         'replace' the board clears on a new frame: full state, no black entries
+ *         'merge'   the board keeps LEDs it is not told about: only changed LEDs + black entries
+ *   chunk bytes per Bluetooth write (20 always fits the default MTU)
+ *   delay ms pause between two writes
+ */
+export const SAFE_LINK = Object.freeze({ mode: 'safe', chunk: 20, delay: 8 });
+export const LINK_MODES = ['safe', 'replace', 'merge'];
+export function normalizeLink(l) {
+  const mode = LINK_MODES.includes(l?.mode) ? l.mode : SAFE_LINK.mode;
+  const chunk = Number.isInteger(l?.chunk) && l.chunk >= 20 && l.chunk <= 512 ? l.chunk : SAFE_LINK.chunk;
+  const delay = Number.isFinite(l?.delay) && l.delay >= 0 && l.delay <= 100 ? l.delay : SAFE_LINK.delay;
+  return { mode, chunk, delay };
+}
 
 // ---------- protocol (pure) ----------
 
@@ -36,6 +53,11 @@ function check(l) {
 /** Bytes for a complete LED state. Empty list = clear frame. */
 export function buildMessage(leds) {
   leds.forEach(check);
+  return buildRaw(leds.map((l) => ({ pos: l.pos, color: encodeColor(l.r, l.g, l.b) })));
+}
+
+/** Same as buildMessage, with colours already encoded to the board's 3-3-2 byte. */
+export function buildRaw(leds) {
   const groups = [];
   if (leds.length <= MAX_LEDS_PER_FRAME) groups.push(leds);
   else for (let i = 0; i < leds.length; i += MAX_LEDS_PER_FRAME) groups.push(leds.slice(i, i + MAX_LEDS_PER_FRAME));
@@ -43,7 +65,7 @@ export function buildMessage(leds) {
   groups.forEach((g, i) => {
     const cmd = groups.length === 1 ? CMD_ONLY : i === 0 ? CMD_FIRST : i === groups.length - 1 ? CMD_LAST : CMD_MIDDLE;
     const payload = [cmd];
-    for (const l of g) payload.push(l.pos & 0xff, (l.pos >> 8) & 0xff, encodeColor(l.r, l.g, l.b));
+    for (const l of g) payload.push(l.pos & 0xff, (l.pos >> 8) & 0xff, l.color & 0xff);
     out.push(...frame(payload));
   });
   return Uint8Array.from(out);
@@ -126,40 +148,49 @@ export class AuroraBoard extends EventTarget {
     super();
     this.t = transport;
     this.t.onDisconnect = () => { this._status('disconnected'); }; // `lit` is kept: the board may still show those LEDs after a BLE drop
-    this.lit = new Map();          // pos -> {r,g,b} we believe is shown
+    this.lit = new Map();          // pos -> colour byte (3-3-2) we believe is shown
     this.known = new Set();        // all positions we know exist (from calibration)
     this.queue = Promise.resolve();
-    this.delay = 8;                // ms between chunks; adapts
+    this.link = { ...SAFE_LINK };
+    this.delay = 8;                // ms between chunks; starts at link.delay, grows after errors and recovers
+    this.stale = false;            // true when the board may not show `lit` (after a reconnect): next frame is sent in full
+    this.stats = { frames: 0, skipped: 0, bytes: 0, errors: 0 };
     this.state = 'disconnected';
   }
+  get baseDelay() { return this.t instanceof MockTransport ? 0 : this.link.delay; }
+  /** Use these link settings from now on (see SAFE_LINK). */
+  configure(link) { this.link = normalizeLink(link); this.delay = this.baseDelay; this.stale = true; }
   _status(s, detail) { this.state = s; this.dispatchEvent(new CustomEvent('status', { detail: { state: s, name: this.t.name, detail } })); }
   get connected() { return this.t.connected; }
   setKnownPositions(list) { this.known = new Set(list); }
 
   async connect() {
     this._status('connecting');
-    try { await this.t.request(); await this.t.open(); this.lit = new Map(); this.delay = this.t instanceof MockTransport ? 0 : 8; this._status('connected'); }
+    try { await this.t.request(); await this.t.open(); this.lit = new Map(); this.delay = this.baseDelay; this.stale = false; this._status('connected'); }
     catch (e) { this._status(this.t.device ? 'disconnected' : 'idle', e.message); throw e; }
   }
   /** Re-open the already selected device (no picker). */
   async reconnect() {
     if (!this.t.device && !(this.t instanceof MockTransport)) throw new Error('No device selected yet');
     this._status('connecting');
-    try { await this.t.open(); this._status('connected'); } // keep `lit`: next update switches stale LEDs off
+    try { await this.t.open(); this.stale = true; this._status('connected'); } // keep `lit`: next update switches stale LEDs off
     catch (e) { this._status('disconnected', e.message); throw e; }
   }
 
   async _write(bytes) {
     if (!this.connected) throw new Error('Not connected');
+    const size = this.link.chunk, base = this.baseDelay;
     for (let attempt = 0; ; attempt++) {
       try {
-        for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
-          await this.t.write(bytes.slice(i, i + CHUNK_SIZE));
+        for (let i = 0; i < bytes.length; i += size) {
+          await this.t.write(bytes.slice(i, i + size));
           if (this.delay) await sleep(this.delay);
         }
-        if (this.delay > 8) this.delay = Math.max(8, this.delay - 4); // recover speed after a transient error
+        if (this.delay > base) this.delay = Math.max(base, this.delay - 4); // recover speed after a transient error
+        this.stats.bytes += bytes.length;
         return;
       } catch (e) {
+        this.stats.errors++;
         if (attempt >= 2 || !this.connected) throw e;
         this.delay = Math.min(100, Math.max(20, this.delay * 2)); // slow down and resend the whole frame
         await sleep(50);
@@ -169,21 +200,41 @@ export class AuroraBoard extends EventTarget {
   _enqueue(fn) { const run = this.queue.then(fn, fn); this.queue = run.catch(() => {}); return run; }
 
   /**
-   * Show exactly these LEDs. LEDs that were lit before and are missing now get explicit black entries,
-   * so the result is correct whether the board replaces or merges frames. Black entries count as off.
+   * Show exactly these LEDs. Colours are reduced to what the board can show (3-3-2 bit) first, so a state that only
+   * differs below that depth is not sent again. What goes over the air depends on link.mode (see SAFE_LINK).
+   * Colours that encode to 0 count as off.
    */
   setLeds(leds) {
     return this._enqueue(async () => {
       const next = new Map();
-      for (const l of leds) if (l.r || l.g || l.b) next.set(l.pos, { r: l.r, g: l.g, b: l.b });
-      const msg = [...next].map(([pos, c]) => ({ pos, ...c }));
-      for (const pos of this.lit.keys()) if (!next.has(pos)) msg.push({ pos, r: 0, g: 0, b: 0 });
-      if (!msg.length) return;
-      msg.sort((a, b) => a.pos - b.pos);
+      for (const l of leds) { const c = encodeColor(l.r, l.g, l.b); if (c) next.set(l.pos, c); }
+      const msg = this._diff(next);
+      if (!msg) { this.stats.skipped++; return; }
       const t0 = performance.now();
-      try { await this._write(buildMessage(msg)); this.lastMs = Math.round(performance.now() - t0); }
-      catch (e) { for (const [p, c] of next) this.lit.set(p, c); throw e; } // the board may have received it: remember, so the next update blacks it out
-      this.lit = next;
+      try { await this._write(buildRaw(msg)); this.lastMs = Math.round(performance.now() - t0); this.stats.frames++; }
+      catch (e) { for (const [p, c] of next) this.lit.set(p, c); this.stale = true; throw e; } // the board may have received it: remember, so the next update blacks it out
+      this.lit = next; this.stale = false;
+    });
+  }
+  /** Entries to send for the step lit -> next, or null when nothing changes. */
+  _diff(next) {
+    const same = !this.stale && next.size === this.lit.size && [...next].every(([p, c]) => this.lit.get(p) === c);
+    if (same) return null;
+    const mode = this.stale && this.link.mode === 'merge' ? 'safe' : this.link.mode;
+    const msg = [];
+    if (mode === 'merge') { for (const [pos, color] of next) if (this.lit.get(pos) !== color) msg.push({ pos, color }); }
+    else for (const [pos, color] of next) msg.push({ pos, color });
+    if (mode !== 'replace') for (const pos of this.lit.keys()) if (!next.has(pos)) msg.push({ pos, color: 0 });
+    if (!msg.length && mode !== 'replace') return null;
+    return msg.sort((a, b) => a.pos - b.pos);                    // replace + nothing lit = an empty (clear) frame
+  }
+
+  /** Send exactly these entries, bypassing the state tracking (link test only). Afterwards the state is unknown. */
+  sendRaw(leds) {
+    return this._enqueue(async () => {
+      this.stale = true;
+      for (const l of leds) if (l.color) this.lit.set(l.pos, l.color);
+      await this._write(buildRaw(leds));
     });
   }
 
@@ -193,7 +244,7 @@ export class AuroraBoard extends EventTarget {
       await this._write(buildMessage([]));
       const pos = new Set([...this.lit.keys(), ...this.known]);
       if (pos.size) await this._write(buildMessage([...pos].sort((a, b) => a - b).map((p) => ({ pos: p, r: 0, g: 0, b: 0 }))));
-      this.lit = new Map();
+      this.lit = new Map(); this.stale = false;
     });
   }
 
