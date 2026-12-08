@@ -162,6 +162,8 @@ function HoldsStep() {
     <${Section} title="Clean up" right=${html`<span class="undo"><button disabled=${!st.canUndo} onClick=${() => app.undo()} title="Ctrl+Z">↶</button><button disabled=${!st.canRedo} onClick=${() => app.redo()} title="Ctrl+Y">↷</button></span>`}>
       <${Seg} value=${st.tool} onChange=${(t) => app.setTool(t)} options=${tools} />
       <p class="hint">${hints[st.tool]}</p>
+      ${st.kilter && html`<${Btn} kind=${st.wallShow.running ? 'active' : ''} disabled=${st.board.state !== 'connected'} title="Detected holds light green, LEDs without a detected hold (usually a missed hold) light red, band by band" onClick=${() => app.showHoldsOnWall()}>${st.wallShow.running ? `Stop (band ${st.wallShow.band} of ${st.wallShow.bands})` : 'Check on the wall'}<//>`}
+      ${st.kilter && st.wallShow.running && html`<p class="hint">Green: detected. Red: an LED without a detected hold, most likely a missed hold. Add it with the Add tool.</p>`}
       <div class="row"><${Btn} disabled=${!n} onClick=${() => confirm(`Remove all ${n} holds?`) && app.clearHolds()}>Clear all<//><${Btn} disabled=${!can} title="Drop manual edits and deletions" onClick=${() => app.resetToAuto()}>Reset to auto<//></div>
     <//>
     <${Section} title="Numbering">
@@ -343,11 +345,29 @@ function StageView() {
     <div class="canvas-host" ref=${ref}></div>
     ${none && !app.snapshotBitmap && html`<div class="empty"><svg viewBox="0 0 24 24" width="44" height="44"><path d="M3 20 L10 7 L14 14 L17 9 L21 20 Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><h2>Point a camera at the wall</h2><p>Pick a camera source on the left. No hardware at hand? Try the demo wall.</p></div>`}
     ${live && !st.live.person && html`<div class="toast-top">No climber detected</div>`}
-    ${st.mode === 'setup' && hints[st.step] && !none && html`<div class="hintbar">${hints[st.step]}</div>`}
+    ${st.mode === 'setup' && hints[st.step] && !none && st.device.id !== 'mobile' && html`<div class="hintbar">${hints[st.step]}</div>`}
     <div class="vtools"><button title="Fit to view" onClick=${() => stageRef.current?.fit()}>⤢</button>${st.step !== 'align' && html`<button class=${st.ui.labels ? 'on' : ''} title="Hold numbers" onClick=${() => app.setUi({ labels: !st.ui.labels })}>#</button>`}</div>
     ${live && html`<div class="live-pill"><i></i>LIVE</div>`}
     <${GameHud} />
+    ${st.device.id === 'mobile' && st.mode === 'setup' && st.step === 'holds' && (!none || app.snapshotBitmap) && html`<${PhoneHoldTools} stageRef=${stageRef} />`}
   </main>`;
+}
+
+/** Phone: the hold tools float over the picture, in thumb reach. Tap acts, drag pans, two fingers zoom, long press = area. */
+function PhoneHoldTools({ stageRef }) {
+  const st = S((s) => s);
+  const tools = [{ id: 'select', label: 'Select' }, { id: 'add', label: 'Add' }, { id: 'remove', label: 'Remove' }];
+  const tip = { select: 'Tap a hold to select it, drag it to move. Two fingers zoom.', add: 'Tap a hold to add it. Hold your finger down, then drag, to search an area.', remove: 'Tap a hold to remove it. Hold your finger down, then drag, for an area.' }[st.tool];
+  return html`<div class="phone-tools">
+    <p>${tip}</p>
+    <div class="bar">
+      ${tools.map((t) => html`<button class=${st.tool === t.id ? `on ${t.id}` : ''} onClick=${() => app.setTool(t.id)}>${t.label}</button>`)}
+      <span class="sep"></span>
+      <button disabled=${!st.canUndo} aria-label="Undo" onClick=${() => app.undo()}>↶</button>
+      <button disabled=${!st.canRedo} aria-label="Redo" onClick=${() => app.redo()}>↷</button>
+      <button aria-label="Fit to view" onClick=${() => stageRef.current?.fit()}>⤢</button>
+    </div>
+  </div>`;
 }
 
 function Toast() {
@@ -371,14 +391,25 @@ function Diagnostics() {
 
 export function Root() {
   const st = S((s) => s);
+  const leftRef = useRef();
+  useEffect(() => { if (leftRef.current) leftRef.current.scrollTop = 0; }, [st.step, st.mode]); // a new step starts at its top, not where the last one was scrolled to
   if (!st.ready) return html`<div class="boot">Loading…</div>`;
   const Step = { camera: CameraStep, align: AlignStep, holds: HoldsStep, board: BoardStep, ready: ReadyStep }[st.step] || CameraStep;
-  return html`<div class="app">
+  const phone = st.device.id === 'mobile', sheetMin = phone && st.ui.sheet === 'min';
+  const right = st.mode === 'live' ? html`<${LiveRight} />` : st.mode === 'games' ? html`<${GamesRight} />` : html`<${Inspector} />`;
+  // phone: the stage fills the screen, the controls live in one scrolling sheet below (or beside it in landscape); the
+  // right-hand panel moves into that sheet
+  return html`<div class=${`app ${phone ? 'phone' : ''} ${sheetMin ? 'sheet-min' : ''}`}>
     <${Header} />
     <div class="main">
-      <aside class="panel left">${st.mode === 'live' ? html`<${LivePanel} />` : st.mode === 'games' ? html`<${GamesPanel} />` : html`<${Stepper} /><${Step} />`}<${Diagnostics} /></aside>
+      <aside class="panel left" ref=${leftRef}>
+        ${phone && html`<button class="sheet-handle" aria-label=${sheetMin ? 'Show controls' : 'Hide controls'} onClick=${() => app.setUi({ sheet: sheetMin ? 'open' : 'min' })}><i></i><span>${sheetMin ? 'Show controls' : 'Hide controls'}</span></button>`}
+        ${st.mode === 'live' ? html`<${LivePanel} />` : st.mode === 'games' ? html`<${GamesPanel} />` : html`<${Stepper} /><${Step} />`}
+        ${phone && html`<div class="phone-right">${right}</div>`}
+        <${Diagnostics} />
+      </aside>
       <${StageView} />
-      <aside class="panel right">${st.mode === 'live' ? html`<${LiveRight} />` : st.mode === 'games' ? html`<${GamesRight} />` : html`<${Inspector} />`}</aside>
+      ${!phone && html`<aside class="panel right">${right}</aside>`}
     </div>
     <${Toast} />
   </div>`;

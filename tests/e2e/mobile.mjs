@@ -10,7 +10,7 @@ const { chromium, devices } = pw;
 const URL = process.env.URL || 'http://localhost:4173/';
 const SHOTS = process.env.SHOTS || './e2e-shots';
 fs.mkdirSync(SHOTS, { recursive: true });
-const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--use-fake-ui-for-media-stream'] });
+const browser = await chromium.launch({ args: ['--use-gl=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
 const ctx = await browser.newContext({ ...devices['Pixel 7'] });
 const page = await ctx.newPage();
 const logs = [];
@@ -34,9 +34,41 @@ await page.click('text=Demo');
 await page.click('text=Start demo wall');
 await page.waitForFunction(() => window.__bv.s.cam.status === 'on', null, { timeout: 15000 });
 await page.evaluate(() => window.__bv.setCorners(window.__bv.world.corners.map((c) => c.slice())));
-await page.evaluate(() => window.__bv.goStep('holds')); // the stacked desktop layout covers buttons on a phone: the phone layout comes in phase 2
+await shot('02-align');
+await page.click('text=Continue');
 await page.waitForFunction(() => !window.__bv.s.detect.busy && window.__bv.holds.length > 0, null, { timeout: 90000 });
-check('holds detected', true, String(await page.evaluate(() => window.__bv.holds.length)));
+const det = await page.evaluate(() => ({ n: window.__bv.holds.length, worker: window.__bv.timings?.worker }));
+check('holds detected (in a worker)', det.n > 50 && det.worker === true, JSON.stringify(det));
+check('phone hold tools shown', await page.locator('.phone-tools').count() === 1);
+await shot('03-holds');
+
+// touch editing: the screen position of a hold, then real taps
+const screenOf = (id) => page.evaluate((hid) => {
+  const st = window.__stage, h = window.__bv.holds.find((x) => x.id === hid), v = st.view('wall'), r = st.el.getBoundingClientRect();
+  const [x, y] = st.toScreen(v, h.cx, h.cy); return { x: r.left + x, y: r.top + y };
+}, id);
+const target = await page.evaluate(() => { const hs = window.__bv.holds.filter((h) => !h.ghost).sort((a, b) => Math.abs(a.cy - 500) - Math.abs(b.cy - 500)); return hs[0].id; });
+await page.click('.phone-tools button:has-text("Remove")');
+const n0 = await page.evaluate(() => window.__bv.holds.length);
+let pt = await screenOf(target);
+await page.touchscreen.tap(pt.x, pt.y);
+await page.waitForTimeout(200);
+const n1 = await page.evaluate(() => window.__bv.holds.length);
+check('tap removes a hold', n1 === n0 - 1 && !(await page.evaluate((id) => window.__bv.holds.some((h) => h.id === id), target)));
+await page.click('.phone-tools button[aria-label="Undo"]');
+check('undo button brings it back', await page.evaluate(() => window.__bv.holds.length) === n0);
+// two-finger zoom with synthetic touch pointers (Playwright taps with one finger only)
+const zoom = await page.evaluate(async () => {
+  const st = window.__stage, el = st.el, r = el.getBoundingClientRect(), k0 = st.view('wall').k, cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const ev = (type, id, x, y) => el.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, isPrimary: id === 11 }));
+  ev('pointerdown', 11, cx - 30, cy); ev('pointerdown', 12, cx + 30, cy);
+  for (let i = 1; i <= 5; i++) { ev('pointermove', 11, cx - 30 - i * 20, cy); ev('pointermove', 12, cx + 30 + i * 20, cy); await new Promise((q) => setTimeout(q, 16)); }
+  ev('pointerup', 11, cx - 130, cy); ev('pointerup', 12, cx + 130, cy);
+  return { k0, k1: st.view('wall').k, holds: window.__bv.holds.length };
+});
+check('pinch zooms in and edits nothing', zoom.k1 > zoom.k0 * 3 && zoom.holds === n0, JSON.stringify(zoom));
+await shot('04-zoomed');
+await page.click('.phone-tools button[aria-label="Fit to view"]');
 
 // live tracking in wall mode
 await page.evaluate(() => window.__bv.startLive('live'));
@@ -47,12 +79,26 @@ console.log('   live', JSON.stringify(live));
 check('wall screen instead of the camera picture', live.stage === 'wallscreen');
 check('pose rate capped near 20 per second', live.fps > 0 && live.fps <= 22, `${live.fps} fps`);
 check('climber tracked', live.person);
-await shot('02-wallscreen');
-await page.evaluate(() => window.__bv.setLive({ screen: 'camera' })); // the header button is covered on a phone until the phone layout (phase 2)
+await shot('05-wallscreen');
+await page.click('text=Show camera');
 await page.waitForTimeout(500);
 check('camera picture on request', await page.evaluate(() => document.querySelector('[data-mode]')?.dataset.mode) === 'wall');
-await shot('03-camera');
+await shot('06-camera');
 await page.evaluate(() => window.__bv.stopLive());
+
+// full-resolution capture for detection: a (fake) camera at 720p switches to 1080p for the photo and back, corners restored exactly
+const hr = await page.evaluate(async () => {
+  const a = window.__bv;
+  await a.useCamera('');
+  const w0 = a.source.width, corners = [[w0 * 0.2, 80], [w0 * 0.8, 80], [w0 * 0.8, 640], [w0 * 0.2, 640]];
+  a.setCorners(corners);
+  const widths = []; const t = setInterval(() => widths.push(a.source.width), 30);
+  await a.runDetect();
+  clearInterval(t);
+  return { w0, max: Math.max(...widths), w1: a.source.width, same: JSON.stringify(a.s.corners) === JSON.stringify(corners), kind: a.source.kind, msg: a.s.detect.message };
+});
+console.log('   full-res capture', JSON.stringify(hr));
+check('detection photo in 1080p, back to 720p, corners unchanged', hr.kind === 'camera' && hr.w0 === 1280 && hr.max === 1920 && hr.w1 === 1280 && hr.same);
 
 console.log('\nconsole errors:', logs.length ? '\n' + logs.slice(0, 10).join('\n') : 'none');
 check('no page errors', !logs.some((l) => l.startsWith('PAGEERROR')));

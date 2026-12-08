@@ -26,6 +26,7 @@ export class Stage {
     this.views = { raw: { k: 1, tx: 0, ty: 0, user: false, key: '' }, wall: { k: 1, tx: 0, ty: 0, user: false, key: '' } };
     this.w = 0; this.h = 0; this.dpr = 1;
     this.drag = null; this.hover = null; this.selCorner = null; this.rect = null; this.space = false; this.mouse = null; this.running = true;
+    this.touches = new Map(); this.pinch = null; this.loupe = null; this._press = null; // touch: fingers down, two-finger zoom, magnifier, long-press timer
     this._bind();
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(el);
     this.resize();
@@ -127,6 +128,38 @@ export class Stage {
       this.drawWallOverlay(ctx, v, s);
     } else this.drawRawOverlay(ctx, v, s);
     this.drawPip(s, mode);
+    if (this.loupe) this.drawLoupe(ctx, v, s, mode, useSnap);
+  }
+
+  /**
+   * Magnifier above the finger (touch only): a fingertip covers a whole hold on a phone. Shows the picture under the
+   * finger enlarged, with hold outlines (wall) or the quad (align), and a cross at the exact point.
+   */
+  drawLoupe(ctx, v, s, mode, useSnap) {
+    const app = this.app, { p } = this.loupe, R = 62, zk = Math.max(v.k * 2.5, v.fit * 4);
+    const src = mode === 'raw' ? app.source.canvas : useSnap ? app.snapshotBitmap : null;
+    if (!src) return;
+    const [cx, cy] = this.toContent(v, p.x, p.y);
+    const lx = clamp(p.x, R + 4, this.w - R - 4), ly = p.y - R - 46 > R ? p.y - R - 46 : p.y + R + 46;
+    const L = (x, y) => [lx + (x - cx) * zk, ly + (y - cy) * zk];
+    ctx.save();
+    ctx.beginPath(); ctx.arc(lx, ly, R, 0, Math.PI * 2); ctx.clip();
+    ctx.fillStyle = '#0b0d10'; ctx.fillRect(lx - R, ly - R, 2 * R, 2 * R);
+    ctx.drawImage(src, cx - R / zk, cy - R / zk, (2 * R) / zk, (2 * R) / zk, lx - R, ly - R, 2 * R, 2 * R);
+    ctx.lineWidth = 2;
+    if (mode === 'wall') {
+      const reach = (R / zk) * 1.5;
+      for (const h of app.holds) {
+        if (Math.abs(h.cx - cx) > reach + 40 || Math.abs(h.cy - cy) > reach + 40) continue;
+        ctx.strokeStyle = h.ghost ? 'rgba(255,176,32,.9)' : h.id === s.selected ? '#ffb020' : 'rgba(53,208,127,.95)';
+        ctx.beginPath(); h.poly.forEach(([x, y], i) => { const [a, b] = L(x, y); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); }); ctx.closePath(); ctx.stroke();
+      }
+    } else if (s.corners) {
+      ctx.strokeStyle = 'rgba(53,208,127,.95)'; ctx.beginPath(); s.corners.forEach(([x, y], i) => { const [a, b] = L(x, y); i ? ctx.lineTo(a, b) : ctx.moveTo(a, b); }); ctx.closePath(); ctx.stroke();
+    }
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(lx - 10, ly); ctx.lineTo(lx + 10, ly); ctx.moveTo(lx, ly - 10); ctx.lineTo(lx, ly + 10); ctx.stroke();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(lx, ly, R, 0, Math.PI * 2); ctx.stroke();
   }
 
   drawPip(s, mode) {
@@ -309,11 +342,40 @@ export class Stage {
     else if (!e.ctrlKey && !e.metaKey) { if (e.key === 'v') app.setTool('select'); if (e.key === 'a') app.setTool('add'); if (e.key === 'x') app.setTool('remove'); }
   }
 
+  /** Hold under a finger: exact hit first, else the nearest hold within tolPx on screen (fingers are imprecise). */
+  _hitNear(v, p, tolPx) {
+    const app = this.app, [wx, wy] = this.toContent(v, p.x, p.y), exact = app.hitTest(wx, wy);
+    if (exact || !tolPx) return exact;
+    let best = null, bd = tolPx;
+    for (const h of app.holds) { const d = (Math.hypot(h.cx - wx, h.cy - wy) - Math.sqrt((h.area || 0) / Math.PI)) * v.k; if (d < bd) { bd = d; best = h; } }
+    return best;
+  }
+  _buzz(ms = 12) { try { navigator.vibrate?.(ms); } catch { /* not supported */ } }
+  /** End whatever one finger was doing (a second finger starts a zoom). Edits that already moved something are kept. */
+  _cancelDrag() {
+    const d = this.drag, app = this.app;
+    clearTimeout(this._press); this._press = null;
+    if (d && (d.type === 'vertex' || d.type === 'move') && d.moved) app.endEdit();
+    if (d && d.type === 'corner' && d.moved) app.saveSoon();
+    this.drag = null; this.rect = null; this.loupe = null;
+  }
+
   onDown(e) {
     const s = this.store.get(), app = this.app, mode = this.mode(s); if (mode === 'none') return;
-    this.el.setPointerCapture?.(e.pointerId);
+    try { this.el.setPointerCapture?.(e.pointerId); } catch { /* synthetic or already released pointer */ }
     const p = this.pos(e), v = this.view(mode);
     this.mouse = p;
+    if (e.pointerType === 'touch') {
+      this.touches.set(e.pointerId, p);
+      if (this.touches.size === 2) {
+        this._cancelDrag();
+        const [a, b] = [...this.touches.values()], c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        this.pinch = { mode, d0: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), k0: v.k, cc: this.toContent(v, c.x, c.y) };
+        return;
+      }
+      if (this.touches.size > 2 || this.pinch) return;
+      if (this._touchDown(s, mode, v, p)) return;
+    }
     const pan = e.button === 1 || e.button === 2 || this.space;
     if (pan) { this.drag = { type: 'pan', last: p, mode }; return; }
     if (mode === 'raw' && s.step === 'align' && s.corners) {
@@ -339,9 +401,73 @@ export class Stage {
       if (hit) { app.select(hit.id); if (s.kilterTab === 'route') app.toggleRouteHold(hit.id); else if (s.kilterTab === 'test') app.testHold(hit.id); }
     }
   }
+  /**
+   * One finger down. Fingers cover what they touch and a drag is ambiguous, so on touch: a tap acts (select / add / remove,
+   * with a tolerance around holds), a drag pans the view (or moves the already selected hold, or a corner), a long press
+   * starts an area selection (add / remove tools). The magnifier shows while a finger rests. Returns true when handled.
+   */
+  _touchDown(s, mode, v, p) {
+    const app = this.app;
+    if (mode === 'raw' && s.mode === 'setup' && s.step === 'align' && s.corners) {
+      let best = -1, bd = 34;
+      s.corners.forEach(([x, y], i) => { const [sx, sy] = this.toScreen(v, x, y), d = Math.hypot(sx - p.x, sy - p.y); if (d < bd) { bd = d; best = i; } });
+      if (best < 0) { this.drag = { type: 'pan', last: p, mode }; return true; }
+      // the finger covers the corner: the magnifier above it shows where it really is
+      this.selCorner = best; this.drag = { type: 'corner', i: best }; this.loupe = { p };
+      return true;
+    }
+    if (mode !== 'wall' || s.mode !== 'setup') return false;
+    if (s.step === 'holds') {
+      if (s.tool === 'select') {
+        const sel = s.selected != null ? app.holds.find((h) => h.id === s.selected) : null;
+        if (sel) for (let i = 0; i < sel.poly.length; i++) { const [sx, sy] = this.toScreen(v, ...sel.poly[i]); if (Math.hypot(sx - p.x, sy - p.y) < 22) { this.drag = { type: 'vertex', id: sel.id, i, moved: false }; this.loupe = { p }; return true; } }
+        const hit = this._hitNear(v, p, 24);
+        this.drag = { type: 'tap', a: p, tool: 'select', id: hit?.id ?? null, then: hit && hit.id === s.selected ? 'move' : 'pan' };
+      } else {
+        this.drag = { type: 'tap', a: p, tool: s.tool, then: 'pan' };
+        this._press = setTimeout(() => { if (this.drag?.type === 'tap') { this.drag = { type: 'region', a: p, tool: s.tool }; this.rect = { a: p, b: p }; this.loupe = null; this._buzz(25); } }, 450);
+      }
+      this.loupe = { p };
+      return true;
+    }
+    if (s.step === 'board') { this.drag = { type: 'tap', a: p, tool: 'board', then: 'pan' }; return true; }
+    return false;
+  }
+  /** A finger lifted without moving: the tool's action at that point. */
+  _tap(s, mode, v, d) {
+    const app = this.app;
+    if (mode !== 'wall' || !v) return;
+    const [wx, wy] = this.toContent(v, d.a.x, d.a.y);
+    if (d.tool === 'select') { app.select(d.id); if (d.id != null) this._buzz(8); }
+    else if (d.tool === 'add') { const n = app.holds.length; app.addAt(wx, wy); if (app.holds.length !== n) this._buzz(); }
+    else if (d.tool === 'remove') { const h = this._hitNear(v, d.a, 24); if (h) { app.removeIds([h.id]); this._buzz(); } }
+    else if (d.tool === 'board') {
+      const h = this._hitNear(v, d.a, 24);
+      if (h) { app.select(h.id); if (s.kilterTab === 'route') app.toggleRouteHold(h.id); else if (s.kilterTab === 'test') app.testHold(h.id); this._buzz(8); }
+    }
+  }
+
   onMove(e) {
     const s = this.store.get(), app = this.app, mode = this.mode(s); if (mode === 'none') return;
     const p = this.pos(e), v = this.view(mode); this.mouse = p;
+    if (e.pointerType === 'touch' && this.touches.has(e.pointerId)) {
+      this.touches.set(e.pointerId, p);
+      if (this.pinch) {
+        if (this.touches.size < 2) return;
+        const [a, b] = [...this.touches.values()], c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, pv = this.view(this.pinch.mode);
+        const k = clamp(this.pinch.k0 * (Math.hypot(a.x - b.x, a.y - b.y) / this.pinch.d0), pv.fit * 0.6, pv.fit * 14);
+        pv.k = k; pv.tx = c.x - this.pinch.cc[0] * k; pv.ty = c.y - this.pinch.cc[1] * k; pv.user = true;
+        return;
+      }
+      const t = this.drag;
+      if (t?.type === 'tap') {
+        if (Math.hypot(p.x - t.a.x, p.y - t.a.y) < 10) return;
+        clearTimeout(this._press); this._press = null; this.loupe = null;
+        if (t.then === 'move') { this.drag = { type: 'move', id: t.id, last: this.toContent(v, t.a.x, t.a.y), moved: false }; }
+        else { this.drag = { type: 'pan', last: t.a, mode }; }
+      }
+      if (this.loupe) this.loupe.p = p;
+    }
     const d = this.drag;
     if (!d) {
       if (mode === 'wall' && s.mode === 'setup' && (s.step === 'holds' || s.step === 'board')) { const [wx, wy] = this.toContent(v, p.x, p.y), h = app.hitTest(wx, wy); this.hover = h?.id ?? null; this.el.style.cursor = s.step === 'board' ? (h ? 'pointer' : 'default') : s.tool === 'select' ? (h ? 'move' : 'grab') : 'crosshair'; }
@@ -358,9 +484,16 @@ export class Stage {
     else if (d.type === 'region') this.rect.b = p;
   }
   onUp(e) {
-    const s = this.store.get(), app = this.app, d = this.drag; this.drag = null;
+    const s = this.store.get(), app = this.app;
+    if (e.pointerType === 'touch') {
+      this.touches.delete(e.pointerId);
+      clearTimeout(this._press); this._press = null; this.loupe = null;
+      if (this.pinch) { if (!this.touches.size) this.pinch = null; return; } // the fingers of a zoom never edit
+    }
+    const d = this.drag; this.drag = null;
     if (!d) return;
     const mode = this.mode(s), v = mode === 'none' ? null : this.view(mode), p = this.pos(e);
+    if (d.type === 'tap') { this._tap(s, mode, v, d); return; }
     if (d.type === 'corner' && d.moved) app.saveSoon();
     if ((d.type === 'vertex' || d.type === 'move') && d.moved) app.endEdit();
     if (d.type === 'region') {

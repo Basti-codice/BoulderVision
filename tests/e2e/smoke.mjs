@@ -167,6 +167,17 @@ await shot('05-board');
 const lit = await page.evaluate(async () => { const a = window.__bv, h = a.holds.find((x) => x.led != null && !x.ghost); await a.testHold(h.id); const on = [...a.world.lit.keys()]; await a.lightsOff(); return { led: h.led, on, off: [...a.world.lit.keys()] }; });
 check('click-to-light', lit.on.length === 1 && lit.on[0] === lit.led && lit.off.length === 0, JSON.stringify(lit));
 
+// check the detection on the wall: detected holds green, LEDs without a hold red, band by band, then dark
+const ws = await page.evaluate(async () => {
+  const a = window.__bv, run = a.showHoldsOnWall();
+  await new Promise((r) => setTimeout(r, 600));
+  const first = [...a.world.lit.values()], state = { ...a.s.wallShow };
+  await a.showHoldsOnWall(); await run; // second call stops it
+  await new Promise((r) => setTimeout(r, 300));
+  return { n: first.length, bands: state.bands, running: state.running, after: a.world.lit.size, stopped: !a.s.wallShow.running };
+});
+check('check on the wall: first band lit, at most 60 LEDs, dark after stop', ws.running && ws.n > 0 && ws.n <= 60 && ws.bands >= 1 && ws.after === 0 && ws.stopped, JSON.stringify(ws));
+
 // --- exports
 const [dl1] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => window.__bv.exportHoldsCsv())]);
 const csv = fs.readFileSync(await dl1.path(), 'utf8').trim().split('\n');

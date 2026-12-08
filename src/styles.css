@@ -153,3 +153,46 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .rec-game > b { display: block; margin-bottom: 4px; }
 .response { margin: 10px 0 4px; }
 .badge.games { color: var(--accent); }
+
+/* ---------- phone profile (.app.phone): stage fills the screen, controls in a sheet below (portrait) or beside it (landscape) ---------- */
+.app.phone { grid-template-rows: auto 1fr; height: 100dvh; }
+.phone .top { gap: 6px 8px; padding: 6px 8px; flex-wrap: wrap; min-height: 48px; }
+.phone .top > * { flex: none; }
+.phone .top .grow { display: none; }
+.phone .top .tabs { order: 9; flex: 1 0 100%; } /* Setup / Live / Games: always visible, a full row of their own */
+.phone .top .tabs button { flex: 1; }
+.phone .panel.left > * { flex-shrink: 0; } /* the sheet scrolls; its parts must not be squeezed */
+.phone .brand span, .phone .chips, .phone .badge { display: none; }
+.phone .switch span { white-space: nowrap; }
+.phone .top .btn, .phone .tabs button { min-height: 40px; }
+.phone .tabs button { padding: 6px 12px; }
+.phone .main { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.phone .stage { order: 0; flex: 1 1 auto; min-height: 38dvh; }
+.phone .panel.left { order: 1; flex: 0 0 auto; max-height: 46dvh; border-right: 0; border-top: 1px solid var(--line2); border-radius: 14px 14px 0 0; }
+.phone.sheet-min .panel.left { max-height: 52px; overflow: hidden; }
+.phone .sheet-handle { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 44px; border: 0; background: var(--panel); color: var(--muted); font-weight: 600; }
+.phone .sheet-handle i { width: 36px; height: 4px; border-radius: 2px; background: var(--line2); }
+.phone .phone-right { border-top: 1px solid var(--line); }
+.phone .steps { flex-direction: row; overflow-x: auto; gap: 4px; padding: 6px; scrollbar-width: none; }
+.phone .steps::-webkit-scrollbar { display: none; }
+.phone .step { flex: none; padding: 6px 8px; }
+.phone .step .lbl small { display: none; }
+.phone .btn, .phone .seg button, .phone select, .phone input[type="text"], .phone input[type="number"] { min-height: 44px; }
+.phone .step-body { padding: 12px; }
+.phone .vtools { display: none; }
+.phone .toast { bottom: auto; top: 58px; max-width: calc(100vw - 24px); }
+@media (orientation: landscape) {
+  .phone .main { flex-direction: row; }
+  .phone .panel.left { order: 1; max-height: none; width: min(44vw, 380px); border-top: 0; border-left: 1px solid var(--line2); border-radius: 0; }
+  .phone.sheet-min .panel.left { max-height: none; width: 52px; }
+  .phone.sheet-min .sheet-handle span { display: none; }
+}
+.phone-tools { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.phone-tools p { margin: 0 auto; padding: 5px 12px; border-radius: 999px; background: #0d1117e6; color: var(--muted); font-size: 12px; text-align: center; max-width: 100%; }
+.phone-tools .bar { pointer-events: auto; display: flex; gap: 6px; padding: 6px; background: #12161cf2; border: 1px solid var(--line2); border-radius: 14px; box-shadow: 0 8px 28px #000a; }
+.phone-tools button { flex: 1; min-height: 48px; min-width: 44px; border: 1px solid var(--line2); background: var(--panel2); border-radius: 10px; font-weight: 700; font-size: 14px; }
+.phone-tools button.on { background: var(--accent); color: #04121c; border-color: var(--accent); }
+.phone-tools button.on.add { background: var(--ok); border-color: var(--ok); }
+.phone-tools button.on.remove { background: var(--bad); border-color: var(--bad); color: #fff; }
+.phone-tools button:disabled { opacity: .4; }
+.phone-tools .sep { width: 1px; background: var(--line2); flex: none; }

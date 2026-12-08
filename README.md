@@ -28,6 +28,12 @@ one crop rotation per frame while searching, a black *wall mode* screen while tr
 camera* in the header brings the picture back), and the display is kept on. *Fullscreen* also locks the screen
 orientation while tracking. The PC profile is the behaviour the app always had. Profile code: `src/core/device.js`.
 
+On a phone the picture fills the screen and the controls sit in a sheet below it (beside it in landscape; *Hide controls*
+folds it away). Holds are edited by touch: **tap** acts (select / add / remove, with a tolerance around holds), **one finger
+drags** the view, **two fingers zoom**, a **long press then drag** selects an area, and a **magnifier** above the finger shows
+what it covers. Hold detection runs in a worker, and the phone takes the detection photo in 1080p (then returns to 720p).
+**Check on the wall** (Holds step, Kilter mode) lights detected holds green and LEDs without a detected hold red, band by band.
+
 ## Workflow
 
 | Step | What happens |

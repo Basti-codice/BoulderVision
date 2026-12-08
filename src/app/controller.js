@@ -32,11 +32,13 @@ const SETTINGS_KEY = 'bv.settings';
 const MAX_SHOW_LEDS = 36;
 const MAX_PROBE_FRAMES = 40;       // per probing round: unusual boards must not turn the scan into an endless search
 const GAME_LED_INTERVAL_MS = 120;  // minimum time between LED frames (Bluetooth is slow)
+const WALL_SHOW_LEDS = 60;         // "show on the wall": LEDs per band (one Bluetooth message, safe current)
+const WALL_SHOW_MS = 3000;         // how long each band stays lit
 
 export const store = createStore({
   ready: false, profiles: [], profileId: null, profileName: 'My wall', saved: true,
   kilter: false, mode: 'setup', step: 'camera', demo: false,
-  device: { choice: 'auto', id: 'pc' }, fullscreen: false,
+  device: { choice: 'auto', id: 'pc' }, fullscreen: false, wallShow: { running: false, band: 0, bands: 0 },
   wall: { wm: 3.6, hm: 3.6 }, corners: null, fixedCamera: false,
   cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', lens: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
   holds: [], tool: 'select', selected: null, numbering: 'rows', numberStart: 1, canUndo: false, canRedo: false,
@@ -45,7 +47,7 @@ export const store = createStore({
   live: { footUp: 0, handUp: 0, parallax: 0, contact: sanitizeContact({}), timing: null, running: false, loading: false, variant: 'auto', activeVariant: '', delegate: '', fps: 0, latency: 0, person: false, contacts: { LH: null, RH: null, LF: null, RF: null }, tolCm: 2.5, facing: 'wall', swapLR: false, lightBoard: false, screen: 'camera', error: '' },
   outputs: { ws: { url: 'ws://localhost:8765', state: 'off', detail: '' }, serial: { state: 'off', detail: '' } },
   session: { recording: false, events: 0, duration: 0, replayT: null, playing: false, summary: null },
-  toast: null, ui: { labels: true, grid: true },
+  toast: null, ui: { labels: true, grid: true, sheet: 'open' },
   game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: true }, info: { onWall: false, hud: false, playable: 0 } },
   kilterTab: 'test', show: { running: false, pattern: 'rainbow', speed: 1 }, routes: { items: [], active: null, brush: 'hand', sync: true },
 });
@@ -304,6 +306,45 @@ class App {
     for (let i = 0; i < out.length; i++) out[i] = acc[i] / n;
     return { data: out, width: RW, height: RH };
   }
+  /**
+   * The wall photo for hold detection. The phone profile tracks at 720p, but small holds need detail: switch the camera to
+   * 1080p for the capture and back afterwards. The corners are scaled with the frame (same aspect) and restored exactly.
+   * Anything unexpected (other aspect, camera refuses) falls back to the current stream.
+   */
+  async _captureForDetection(alive = () => true) {
+    const src = this.source, cam = this.s.cam;
+    if (this.profile.id !== 'mobile' || src.kind !== 'camera' || cam.res >= 1080 || this.tracking) return this.captureWall(4);
+    const before = { w: src.width, h: src.height, corners: this.s.corners.map((p) => p.slice()) };
+    let switched = false;
+    try {
+      this.set({ detect: { ...this.s.detect, message: 'Capturing wall in full resolution…' } });
+      await src.useCamera(cam.deviceId, 1080, cam.lens); switched = true;
+      src.setOrientation({ rotation: cam.rotation, mirror: cam.mirror });
+      await this._waitFrames(3);
+      const k = src.width / before.w;
+      if (!src.width || Math.abs(src.width / src.height - before.w / before.h) > 0.02 || k <= 1.01) throw new Error('no higher resolution with the same aspect');
+      this.set({ corners: before.corners.map(([x, y]) => [x * k, y * k]) });
+      if (src.kind === 'camera' && cam.locked) await src.lock(true);
+      return await this.captureWall(4);
+    } catch (e) {
+      this.log('detect', `full-resolution capture skipped: ${e.message}`);
+      if (switched) { await this._restoreStream(before); switched = false; }
+      return this.captureWall(4);
+    } finally {
+      if (switched) await this._restoreStream(before);
+    }
+  }
+  async _restoreStream(before) {
+    const cam = this.s.cam;
+    try {
+      await this.source.useCamera(cam.deviceId, cam.res, cam.lens);
+      this.source.setOrientation({ rotation: cam.rotation, mirror: cam.mirror });
+      await this._waitFrames(2);
+      if (cam.locked) await this.source.lock(true);
+    } catch (e) { this.toast(`Camera: ${e.message}`, 'error'); }
+    this.set({ corners: before.corners });
+    this._camChanged();
+  }
   async _storeSnapshot(img) {
     this.snapshot = img;
     const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
@@ -328,17 +369,16 @@ class App {
       for (const h of this.holds) delete h.cand; // candidate numbers belong to one analysis only
       if (this.board?.connected && this.board.lit.size) await this.board.allOff();
       const t0 = performance.now();
-      const img = await this.captureWall(4);
+      const img = await this._captureForDetection(alive);
       if (!alive()) return;
       const tCapture = performance.now() - t0;
       this.set({ detect: { ...this.s.detect, message: 'Detecting holds…' } });
       await sleep(30);
       await this._storeSnapshot(img);
-      const t1 = performance.now();
-      this.analysis = analyzeWall(img);
-      const t2 = performance.now();
-      this.seg = segmentHolds(this.analysis, this.pxPerCm);
-      this.timings = { captureMs: Math.round(tCapture), analyzeMs: Math.round(t2 - t1), segmentMs: Math.round(performance.now() - t2) };
+      const res = await this._analyze(img);
+      if (!alive()) return;
+      this.analysis = res.analysis; this.seg = res.seg;
+      this.timings = { captureMs: Math.round(tCapture), analyzeMs: res.analyzeMs, segmentMs: res.segmentMs, worker: res.worker };
       this.snapKey = this._geoKey();
       this.set({ detect: { ...this.s.detect, message: 'Checking for people in view…' } });
       const people = await this._findPeople();
@@ -352,6 +392,32 @@ class App {
       this.set({ detect: { ...this.s.detect, busy: false, message: n ? `${n} holds found${people ? ` (ignored ${people} ${people > 1 ? 'people' : 'person'} in view)` : ''}` : 'No holds found. Check the corners and the wall size.' } });
     } catch (e) {
       this.set({ detect: { ...this.s.detect, busy: false, message: e.message } }); this.toast(e.message, 'error');
+    }
+  }
+  /**
+   * Analysis + segmentation of a wall photo. Runs in a worker so the page stays responsive (seconds on a phone);
+   * falls back to the main thread when workers are unavailable or fail.
+   */
+  async _analyze(img) {
+    const pxPerCm = this.pxPerCm;
+    const inline = () => { const t1 = performance.now(), analysis = analyzeWall(img), t2 = performance.now(), seg = segmentHolds(analysis, pxPerCm); return { analysis, seg, analyzeMs: Math.round(t2 - t1), segmentMs: Math.round(performance.now() - t2), worker: false }; };
+    if (typeof Worker === 'undefined' || this._noWorker) return inline();
+    try {
+      this._detWorker ??= new Worker(new URL('../cv/detectWorker.js', import.meta.url), { type: 'module' });
+      const id = (this._detId = (this._detId || 0) + 1);
+      const out = await new Promise((resolve, reject) => {
+        const w = this._detWorker;
+        const done = () => { w.removeEventListener('message', onMsg); w.removeEventListener('error', onErr); };
+        const onMsg = (e) => { if (e.data?.id !== id) return; done(); e.data.error ? reject(new Error(e.data.error)) : resolve(e.data); };
+        const onErr = (e) => { done(); reject(new Error(e.message || 'worker failed')); };
+        w.addEventListener('message', onMsg); w.addEventListener('error', onErr);
+        w.postMessage({ id, img, pxPerCm });
+      });
+      return { analysis: out.analysis, seg: out.seg, analyzeMs: out.analyzeMs, segmentMs: out.segmentMs, worker: true };
+    } catch (e) {
+      this.log('detect', `worker unavailable, detecting on the main thread: ${e.message}`);
+      this._noWorker = true; this._detWorker?.terminate(); this._detWorker = null;
+      return inline();
     }
   }
   /** Overlap of a polygon with an existing hold, relative to the smaller one (0..1). */
@@ -1218,6 +1284,31 @@ class App {
       }
     } catch (e) { this.log('led', `update failed: ${e.message}`); }
     finally { this._ledBusy = false; }
+  }
+  /**
+   * Check the detection on the wall itself: detected holds light green, LEDs without a detected hold (the dashed markers
+   * from the LED scan, usually a missed hold) light red. Band by band from top to bottom, at most WALL_SHOW_LEDS at once.
+   */
+  async showHoldsOnWall() {
+    if (this.s.wallShow.running) { this._wallShowToken = null; return; }
+    if (!this.board?.connected) { this.toast('Connect the board first.', 'error'); return; }
+    const items = this.holds.filter((h) => h.led != null).map((h) => ({ pos: h.led, y: h.cy, miss: !!h.ghost }));
+    if (!items.length) { this.toast('No LEDs mapped yet: scan the LEDs in the Board step first.', 'error'); return; }
+    items.sort((a, b) => a.y - b.y);
+    const bands = []; for (let i = 0; i < items.length; i += WALL_SHOW_LEDS) bands.push(items.slice(i, i + WALL_SHOW_LEDS));
+    const token = (this._wallShowToken = {});
+    this.set({ wallShow: { running: true, band: 0, bands: bands.length } });
+    try {
+      for (let b = 0; b < bands.length && this._wallShowToken === token; b++) {
+        this.set({ wallShow: { running: true, band: b + 1, bands: bands.length } });
+        await this._pushLeds(bands[b].map((l) => (l.miss ? { pos: l.pos, r: 255, g: 0, b: 0 } : { pos: l.pos, r: 0, g: 200, b: 0 })));
+        for (let t = 0; t < WALL_SHOW_MS / 100 && this._wallShowToken === token; t++) await sleep(100);
+      }
+    } finally {
+      if (this._wallShowToken === token) this._wallShowToken = null;
+      this.set({ wallShow: { running: false, band: 0, bands: 0 } });
+      await this._ledsOff();
+    }
   }
   /** Everything off, and forget what we believed was lit. */
   async _ledsOff() {
