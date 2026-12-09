@@ -92,3 +92,55 @@ test('board: a write that fails after delivery is remembered so the next update 
   const last = frames.at(-1).leds.map((l) => [l.pos, l.color]);
   assert.deepEqual(last, [[1, 0], [5, 0xe0], [300, 0]]);
 });
+
+test('board: replace mode sends the full state without black entries, an empty state as a clear frame', async () => {
+  const frames = [];
+  const b = new AuroraBoard(new MockTransport((bytes) => frames.push(...decodeStream(bytes))));
+  await b.connect();
+  b.configure({ mode: 'replace', chunk: 120, delay: 0 });
+  await b.setLeds([{ pos: 5, r: 0, g: 255, b: 0 }, { pos: 9, r: 0, g: 255, b: 0 }]);
+  await b.setLeds([{ pos: 9, r: 255, g: 0, b: 0 }]);
+  assert.deepEqual(frames.at(-1).leds.map((l) => [l.pos, l.color]), [[9, 0xe0]]);
+  await b.setLeds([]);
+  assert.deepEqual(frames.at(-1), { cmd: 84, leds: [] });
+});
+
+test('board: merge mode sends only what changed plus black entries', async () => {
+  const frames = [];
+  const b = new AuroraBoard(new MockTransport((bytes) => frames.push(...decodeStream(bytes))));
+  await b.connect();
+  b.configure({ mode: 'merge', chunk: 60, delay: 0 });
+  await b.setLeds([{ pos: 1, r: 0, g: 255, b: 0 }, { pos: 2, r: 0, g: 255, b: 0 }, { pos: 3, r: 0, g: 255, b: 0 }]);
+  await b.setLeds([{ pos: 1, r: 0, g: 255, b: 0 }, { pos: 2, r: 255, g: 0, b: 0 }, { pos: 4, r: 0, g: 255, b: 0 }]);
+  assert.deepEqual(frames.at(-1).leds.map((l) => [l.pos, l.color]), [[2, 0xe0], [3, 0], [4, 0x1c]]);
+  // after a reconnect the board may show anything: the next frame is complete again
+  await b.reconnect();
+  await b.setLeds([{ pos: 1, r: 0, g: 255, b: 0 }]);
+  assert.deepEqual(frames.at(-1).leds.map((l) => [l.pos, l.color]), [[1, 0x1c], [2, 0], [4, 0]]);
+});
+
+test('board: colours are reduced to the board depth before comparing, so invisible changes are not sent', async () => {
+  const frames = [];
+  const b = new AuroraBoard(new MockTransport((bytes) => frames.push(...decodeStream(bytes))));
+  await b.connect();
+  await b.setLeds([{ pos: 7, r: 200, g: 10, b: 0 }]);
+  const n = frames.length;
+  await b.setLeds([{ pos: 7, r: 210, g: 20, b: 30 }]);   // same 3-3-2 colour
+  await b.setLeds([{ pos: 7, r: 205, g: 0, b: 0 }, { pos: 8, r: 10, g: 10, b: 10 }]); // pos 8 encodes to black = off
+  assert.equal(frames.length, n);
+  assert.equal(b.stats.skipped, 2);
+  assert.equal(b.stats.frames, 1);
+});
+
+test('board: link settings are validated and chunk size is used for the writes', async () => {
+  const sizes = [];
+  const t = new MockTransport();
+  const w = t.write.bind(t); t.write = async (c) => { sizes.push(c.length); return w(c); };
+  const b = new AuroraBoard(t);
+  await b.connect();
+  b.configure({ mode: 'bogus', chunk: 3, delay: -1 });
+  assert.deepEqual(b.link, { mode: 'safe', chunk: 20, delay: 8 });
+  b.configure({ mode: 'replace', chunk: 120, delay: 2 });
+  await b.setLeds(Array.from({ length: 60 }, (_, i) => ({ pos: i, r: 255, g: 0, b: 0 })));
+  assert.deepEqual(sizes, [120, 66]); // 60 LEDs = 3*60 + cmd + 5 framing bytes
+});

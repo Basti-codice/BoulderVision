@@ -178,6 +178,21 @@ const ws = await page.evaluate(async () => {
 });
 check('check on the wall: first band lit, at most 60 LEDs, dark after stop', ws.running && ws.n > 0 && ws.n <= 60 && ws.bands >= 1 && ws.after === 0 && ws.stopped, JSON.stringify(ws));
 
+// one-time Bluetooth link test through the UI (the demo board replaces frames and takes any packet size)
+await page.click('button.btn:has-text("Test the link")');
+await page.waitForFunction(() => window.__bv.s.board.linkTest.running, null, { timeout: 5000 }).catch(() => {});
+await page.waitForFunction(() => !window.__bv.s.board.linkTest.running, null, { timeout: 120000 });
+const link = await page.evaluate(() => ({ stored: window.__bv.s.board.link, res: window.__bv.s.board.linkTest.result, msg: window.__bv.s.board.linkTest.message, board: window.__bv.board.link, lit: window.__bv.world.lit.size, saved: localStorage.getItem('bv.link:Demo board') }));
+console.log('   link', JSON.stringify({ ...link.res, steps: link.res?.steps?.length }), link.msg);
+check('link test: demo board replaces frames, big packets, no pause', link.res?.mode === 'replace' && link.res.chunk >= 120 && link.res.delay === 0 && link.res.visible >= 40, JSON.stringify(link.board));
+check('link test: settings in use, stored per board, wall dark', link.board.mode === 'replace' && JSON.parse(link.saved || 'null')?.mode === 'replace' && link.lit === 0);
+await page.click('button.btn:has-text("Measure wall speed")');
+await page.waitForFunction(() => window.__bv.s.board.speed.result || (!window.__bv.s.board.speed.running && window.__bv.s.board.speed.message), null, { timeout: 60000 });
+const speed = await page.evaluate(() => window.__bv.s.board.speed);
+console.log('   speed', JSON.stringify(speed.result), speed.message);
+check('wall speed measured, LED seen on camera', speed.result?.fps > 0 && speed.result.seen?.medianMs > 0 && speed.result.seen.medianMs < 1000, JSON.stringify(speed.result?.seen));
+await shot('05b-link');
+
 // --- exports
 const [dl1] = await Promise.all([page.waitForEvent('download'), page.evaluate(() => window.__bv.exportHoldsCsv())]);
 const csv = fs.readFileSync(await dl1.path(), 'utf8').trim().split('\n');
@@ -339,6 +354,7 @@ check('debug report has no camera image by default', dbg.image === undefined);
 const withImg = await page.evaluate(() => window.__bv.buildDebugReport({ includeImage: true }));
 check('debug report can include a camera image', typeof withImg.image === 'string' && withImg.image.startsWith('data:image/jpeg'), `${withImg.image?.length} chars`);
 check('log captured detection and scan events', dbg.log.some((e) => e.kind === 'detect') && dbg.log.some((e) => e.kind === 'scan'));
+check('debug report has the link settings, speed and endurance lines', dbg.board.link?.mode === 'replace' && dbg.board.speed?.fps > 0 && dbg.board.bleStats?.frames > 0 && dbg.log.some((e) => e.kind === 'endurance'));
 
 console.log('\nconsole warnings/errors:', logs.length ? '\n' + logs.slice(0, 10).join('\n') : 'none');
 await browser.close();
