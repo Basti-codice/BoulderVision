@@ -122,6 +122,8 @@ export class GamesController {
     const { difficulty } = a.s.game.opts;
     this._begin(createGame(id, plan.holds, plan.wall, rng((Date.now() ^ (performance.now() * 1000)) >>> 0), difficulty), plan, id);
     a.log('game', { start: id, difficulty, playable: plan.holds.length, onWall: plan.onWall, hud: plan.hud });
+    // without a board the game still runs, but only on screen: say so, it looks the same on the phone
+    if (!plan.onWall) a.toast(a.board?.connected ? 'No LED map: this game only shows on screen. Scan the LEDs in the Board step.' : 'The board is not connected: this game only shows on screen. Connect it in the Board step (needs Chrome).', 'error');
   }
 
   /** Plays every display once (no contacts needed): the quick way to check what the wall shows. */
