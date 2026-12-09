@@ -616,10 +616,22 @@ export class ChaserGame extends Game {
   }
 }
 
-/** @param {'coins'|'dodge'|'chaser'} id @param {'easy'|'medium'|'hard'} [difficulty] */
-export function createGame(id, holds, wall, rand, difficulty = 'medium') {
-  if (id === 'coins') return new CoinGame(holds, wall, rand, difficulty);
-  if (id === 'dodge') return new DodgeGame(holds, wall, rand, difficulty);
-  if (id === 'chaser') return new ChaserGame(holds, wall, rand, difficulty);
-  throw new Error(`Unknown game "${id}"`);
+/**
+ * The grace times above were set for a wall that shows a frame about REFERENCE_LAG_MS after the game decided it. A slower
+ * link shows a block or the hunter later, so the climber gets the difference on top (capped): fair, not easier.
+ */
+export const REFERENCE_LAG_MS = 100;
+export const MAX_LAG_BONUS_MS = 400;
+export function lagBonusMs(lagMs) { return Number.isFinite(lagMs) ? Math.round(Math.min(MAX_LAG_BONUS_MS, Math.max(0, lagMs - REFERENCE_LAG_MS))) : 0; }
+
+/** @param {'coins'|'dodge'|'chaser'} id @param {'easy'|'medium'|'hard'} [difficulty] @param {{lagMs?: number}} [opts] measured wall delay */
+export function createGame(id, holds, wall, rand, difficulty = 'medium', { lagMs = 0 } = {}) {
+  let g;
+  if (id === 'coins') g = new CoinGame(holds, wall, rand, difficulty);
+  else if (id === 'dodge') g = new DodgeGame(holds, wall, rand, difficulty);
+  else if (id === 'chaser') g = new ChaserGame(holds, wall, rand, difficulty);
+  else throw new Error(`Unknown game "${id}"`);
+  g.lagBonusMs = lagBonusMs(lagMs);
+  if (g.cfg.graceMs != null) g.cfg.graceMs += g.lagBonusMs;
+  return g;
 }

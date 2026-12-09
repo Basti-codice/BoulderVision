@@ -113,6 +113,17 @@ export class GamesController {
     a.set({ game: { ...a.s.game, active: true, current: id, state: game.state(performance.now()), info: { onWall: plan.onWall, hud: plan.hud, playable: plan.holds.length } } });
   }
 
+  /**
+   * How late the wall shows a frame: measured while playing (ledFrame) when there is enough of it, else the one-time link
+   * test, else a guess for the safe settings. Feeds the grace times (games.js lagBonusMs).
+   */
+  wallLagMs() {
+    const a = this.app, live = a.meter?.stats('ledFrame');
+    if (live && live.n >= 20) return live.median;
+    if (a.s.board.link?.msPerFrame != null) return a.s.board.link.msPerFrame;
+    return a.board?.link?.mode === 'safe' || !a.board ? 150 : 100;
+  }
+
   start(id = this.app.s.game.id) {
     const a = this.app;
     if (!a.tracking || !a.tracker) { a.toast('Start tracking first: games use the climber\'s hand and foot contacts.'); return; }
@@ -120,8 +131,10 @@ export class GamesController {
     if (plan.holds.length < MIN_PLAYABLE_HOLDS) { a.toast('Too few playable holds. Scan the LEDs first so the holds have lights.', 'error'); return; }
     this.stop(false);
     const { difficulty } = a.s.game.opts;
-    this._begin(createGame(id, plan.holds, plan.wall, rng((Date.now() ^ (performance.now() * 1000)) >>> 0), difficulty), plan, id);
-    a.log('game', { start: id, difficulty, playable: plan.holds.length, onWall: plan.onWall, hud: plan.hud });
+    const lagMs = plan.onWall ? this.wallLagMs() : 0;
+    const game = createGame(id, plan.holds, plan.wall, rng((Date.now() ^ (performance.now() * 1000)) >>> 0), difficulty, { lagMs });
+    this._begin(game, plan, id);
+    a.log('game', { start: id, difficulty, playable: plan.holds.length, onWall: plan.onWall, hud: plan.hud, wallLagMs: lagMs, graceBonusMs: game.lagBonusMs });
     // without a board the game still runs, but only on screen: say so, it looks the same on the phone
     if (!plan.onWall) a.toast(a.board?.connected ? 'No LED map: this game only shows on screen. Scan the LEDs in the Board step.' : 'The board is not connected: this game only shows on screen. Connect it in the Board step (needs Chrome).', 'error');
   }

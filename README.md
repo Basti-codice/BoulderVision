@@ -101,6 +101,11 @@ into it. These **safe settings** work on every board.
 * **Measure wall speed**: frames per second with game-like frames, and (with a camera) how long until an LED is seen.
 * While live, the debug report gets one `endurance` line per minute (fps, pose and LED timing, battery, heat warning,
   Bluetooth errors), for long sessions on the phone.
+* Dodge and Chaser add the wall's measured delay beyond 100 ms to their grace times (at most +400 ms), so a slow link
+  is fair rather than punishing. The delay comes from the running game, else the link test.
+
+**Wall test checklist (phone at the wall):** connect the board → scan the LEDs → *Test the link* → *Measure wall speed* →
+play 30-45 minutes (Dodge, Coins, Chaser) → *Save debug report*.
 
 ## Games (own "Games" area)
 

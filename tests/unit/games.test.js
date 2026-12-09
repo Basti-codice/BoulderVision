@@ -653,3 +653,18 @@ test('coins: the combo runs out after the combo window even while coins are stil
   adv(g, t + g.cfg.comboWindow + 500, none);
   assert.equal(g.combo, 1);
 });
+
+test('a slow wall adds its extra delay to the grace times (capped), a fast one changes nothing', async () => {
+  const { createGame, lagBonusMs, REFERENCE_LAG_MS, MAX_LAG_BONUS_MS } = await import('../../src/game/games.js');
+  assert.equal(lagBonusMs(50), 0);
+  assert.equal(lagBonusMs(REFERENCE_LAG_MS + 80), 80);
+  assert.equal(lagBonusMs(5000), MAX_LAG_BONUS_MS);
+  assert.equal(lagBonusMs(NaN), 0);
+  const holds = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, cx: 50 + (i % 8) * 110, cy: 60 + Math.floor(i / 8) * 180, led: i }));
+  const wall = { RW: 1000, RH: 1000, pxPerCm: 1000 / 360 };
+  const base = createGame('dodge', holds, wall, () => 0.5, 'medium');
+  const slow = createGame('dodge', holds, wall, () => 0.5, 'medium', { lagMs: 260 });
+  assert.equal(slow.cfg.graceMs - base.cfg.graceMs, 160);
+  const coins = createGame('coins', holds, wall, () => 0.5, 'medium', { lagMs: 260 });
+  assert.equal(coins.lagBonusMs, 160);
+});
