@@ -8,6 +8,7 @@ import { isLiveMode } from '../app/modes.js';
 import { Stage, LIMB_COL } from './stage.js';
 import { NUMBERING_MODES } from '../core/numbering.js';
 import { BleTransport } from '../board/aurora.js';
+import { boardLabel } from '../board/nicknames.js';
 import { SerialSink } from '../outputs/sinks.js';
 import { SHOWS, ROLES } from '../outputs/lightshow.js';
 
@@ -44,7 +45,7 @@ function Header() {
     <div class="chips">
       <${Chip} state=${camState} label="Camera" detail=${cam.status === 'on' ? `${cam.width}×${cam.height}${cam.fps ? ` · ${cam.fps} fps` : ''}` : ''} />
       <${Chip} state=${poseState} label="Pose" detail=${live.running ? `${live.activeVariant} · ${live.fps} fps · ${live.latency} ms` : live.loading ? 'loading…' : ''} />
-      ${st.kilter && html`<${Chip} state=${boardState} label="Board" detail=${b.state === 'connected' ? b.name : ''} />`}
+      ${st.kilter && html`<${Chip} state=${boardState} label="Board" detail=${b.state === 'connected' ? b.nick || b.name : ''} />`}
     </div>
     ${st.update && !live.running && html`<button class="btn primary" title="A new version is installed: load it now" onClick=${() => app.applyUpdate()}>Update</button>`}
     ${live.running && html`<button class="btn ghost" title="Wall mode: black screen, the wall shows everything (faster, saves battery)" onClick=${() => app.setLive({ screen: live.screen === 'wall' ? 'camera' : 'wall' })}>${live.screen === 'wall' ? 'Show camera' : 'Wall mode'}</button>`}
@@ -241,14 +242,44 @@ function LinkSection() {
   <//>`;
 }
 
+/** Own name + blink test for the connected board, so several boards with look-alike names can be told apart. */
+function BoardIdentity() {
+  const b = S((s) => s.board);
+  return html`<div class="board-id">
+    ${!b.nick && b.choices.length > 0 && html`<div class="note warn">Chrome gives this board a new ID, but its Bluetooth name matches ${b.choices.length === 1 ? 'a saved board' : 'several saved boards'}. Which one is it? Not sure: press Identify first.
+      <div class="row">${b.choices.map((c) => html`<${Btn} onClick=${() => app.claimBoard(c.id)}>${c.nick}<//>`)}</div></div>`}
+    ${!b.nick && !b.choices.length && html`<p class="note">New board? Press <b>Identify</b> to see which wall it is, then give it a name. The app shows that name from now on.</p>`}
+    <label class="field"><span>Your name for this board</span><${EditField} value=${b.nick} maxlength="40" placeholder="e.g. Kilter left" onCommit=${(v) => app.renameBoard(v)} /></label>
+    <div class="row"><${Btn} disabled=${b.identifying} onClick=${() => app.identifyBoard()}>${b.identifying ? 'Blinking…' : 'Identify'}<//>
+      <span class="hint">${b.leds.length >= 12 ? 'The four corners' : 'LEDs across the wall'} blink cyan/magenta for about 2 s.</span></div>
+    <p class="hint">If someone is using this board with the Kilter app, their route lights go out and they have to send it again.</p>
+  </div>`;
+}
+
+/** Saved boards by their own name: one tap connects (without Chrome's picker where Chrome allows it). */
+function SavedBoards() {
+  const b = S((s) => s.board);
+  useEffect(() => { app.refreshSavedBoards(); }, []);
+  if (!b.saved.length) return null;
+  const busy = b.state === 'connecting';
+  return html`<div class="saved-boards">
+    ${b.saved.map((x) => { const on = b.state === 'connected' && b.id === x.id; return html`<div class=${`menu-item ${on ? 'on' : ''}`}>
+      <button disabled=${busy || on} onClick=${() => app.connectSaved(x.id)}>${x.nick}<small>${on ? 'connected' : x.name}</small></button>
+      <button class="x" title="Forget this name" onClick=${() => confirm(`Forget "${x.nick}"?`) && app.forgetSavedBoard(x.id)}>✕</button></div>`; })}
+    ${!b.direct && BleTransport.supported() && html`<p class="hint">Chrome still shows its list, with the name under the board's own name. To connect with one tap, enable chrome://flags/#enable-web-bluetooth-new-permissions-backend and restart Chrome.</p>`}
+  </div>`;
+}
+
 function BoardStep() {
   const st = S((s) => s);
   const b = st.board, sc = b.scan, connected = b.state === 'connected', res = sc.result;
   return html`<div class="step-body">
     ${!BleTransport.supported() && !st.demo && html`<div class="note bad">Web Bluetooth is not available in this browser. Use Chrome or Edge.</div>`}
     <${Section} title="Connection">
-      <div class="card row between"><div><${Dot} state=${connected ? 'ok' : b.state === 'connecting' ? 'warn' : 'off'} /> ${connected ? b.name : b.state === 'connecting' ? 'Connecting…' : 'Not connected'}</div>
+      <div class="card row between"><div><${Dot} state=${connected ? 'ok' : b.state === 'connecting' ? 'warn' : 'off'} /> ${connected ? boardLabel(b.nick, b.name) : b.state === 'connecting' ? 'Connecting…' : 'Not connected'}</div>
       ${connected ? html`<${Btn} onClick=${() => app.disconnectBoard()}>Disconnect<//>` : html`<${Btn} kind="primary" onClick=${() => app.connectBoard()}>Connect board<//>`}</div>
+      ${connected && html`<${BoardIdentity} />`}
+      <${SavedBoards} />
     <//>
     <${LinkSection} />
     <${Section} title="Find LED positions" hint="Every LED lights in a coded pattern while the camera watches. This assigns each hold its LED and takes about a minute. Keep the wall free of people.">
@@ -283,7 +314,7 @@ function ReadyStep() {
     { ok: st.cam.status === 'on', t: 'Camera', d: st.cam.status === 'on' ? st.cam.label : 'No camera running' },
     { ok: !!st.corners, t: 'Wall alignment', d: st.corners ? `${st.wall.wm} × ${st.wall.hm} m` : 'Corners not marked' },
     { ok: n > 0, t: 'Holds', d: n ? `${n} holds` : 'None detected' },
-    ...(st.kilter ? [{ ok: st.board.state === 'connected', t: 'Board', d: st.board.state === 'connected' ? `${st.board.name} · ${st.board.leds.length} LEDs mapped` : 'Not connected (live view still works)', soft: true }] : []),
+    ...(st.kilter ? [{ ok: st.board.state === 'connected', t: 'Board', d: st.board.state === 'connected' ? `${boardLabel(st.board.nick, st.board.name)} · ${st.board.leds.length} LEDs mapped` : 'Not connected (live view still works)', soft: true }] : []),
   ];
   const ready = items.every((i) => i.ok || i.soft);
   return html`<div class="step-body">
