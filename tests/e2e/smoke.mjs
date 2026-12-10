@@ -319,8 +319,11 @@ const games = await page.evaluate(async () => {
   out.coinsNoHud = { board: a.world.lit.size, coins: a.game.coins.length };
   await a.stopGame(); await wait(500);
   a.setGameOpts({ hud: true });
-  a.startGame('dodge'); await wait(6500);
-  out.dodge = { phase: a.game.state().phase, rows: a.game.rows.length, zones: a.showZones?.length ?? 0, board: a.world.lit.size, bodyLeds: a.games.boneLeds?.size ?? 0, tracked: a.games.body?.tracked ?? false, lives: a.game.lives };
+  a.startGame('dodge'); await wait(1200);
+  out.dodgeCountdown = a.world.lit.size;
+  await wait(6800);
+  const blockLeds = new Set(a.game.blocks.flatMap((b) => a.game.ledsOf(b).map((l) => l.pos)));
+  out.dodge = { phase: a.game.state().phase, blocks: a.game.blocks.length, zones: a.showZones?.length ?? 0, board: a.world.lit.size, blockLeds: blockLeds.size, onWall: [...blockLeds].filter((p) => a.world.lit.has(p)).length, seen: a.game.state().seen, lives: a.game.lives };
   return out;
 });
 await shot('06c-dodge-on-wall');
@@ -339,7 +342,7 @@ console.log('   games', JSON.stringify(games));
 check('game countdown is shown on the wall (one row of LEDs)', games.countdown.fx === 'countdown' && games.countdown.board >= 10 && games.countdown.board <= 30, JSON.stringify(games.countdown));
 check('coins game: coins plus the status strips on the wall', games.coins.phase === 'running' && games.coins.coins === 2 && games.coins.screen === 2 && games.coins.onWall && games.coins.hudOn && games.coins.board >= 10 && games.coins.board <= 72 && games.coins.dots >= games.coins.board - 2, JSON.stringify(games.coins));
 check('coins game without status strips: the coins and the limbs only', games.coinsNoHud.board >= 1 && games.coinsNoHud.board <= 7, JSON.stringify(games.coinsNoHud));
-check('dodge game: rows and the stick figure on the wall (areas, not only holds), lives on the top edge', games.dodge.phase === 'running' && games.dodge.rows >= 1 && games.dodge.zones >= 1 && games.dodge.tracked && games.dodge.bodyLeds >= 6 && games.dodge.board >= 15 && games.dodge.board <= 72, JSON.stringify(games.dodge));
+check('dodge game: 3-2-1 countdown dots, then falling blocks on the wall, few LEDs, the climber seen', games.dodgeCountdown >= 2 && games.dodgeCountdown <= 3 && games.dodge.phase === 'running' && games.dodge.blocks >= 1 && games.dodge.zones === games.dodge.blocks && games.dodge.onWall >= games.dodge.blockLeds - 1 && games.dodge.board <= 20 && games.dodge.seen, JSON.stringify(games.dodge));
 check('stopping a game switches the board off', games.afterStop === 0 && games.afterStop2 === 0);
 await shot('06b-game');
 // --- games area (own mode), wall test, responsiveness menu, latency stats

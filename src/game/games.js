@@ -37,6 +37,10 @@ export const COLORS = {
   hunter: { r: 255, g: 0, b: 255 },
   hunterFrozen: { r: 90, g: 0, b: 110 },
   freeze: { r: 120, g: 255, b: 0 },      // lime: neither the green flash nor the cyan of a hand
+  you: { r: 0, g: 80, b: 255 },          // Dodge: the holds your hands and feet are on (one colour for all four)
+  countdown: { r: 255, g: 255, b: 255 },
+  go: { r: 0, g: 255, b: 0 },
+  paused: { r: 255, g: 150, b: 0 },      // the camera lost the climber: the game waits
 };
 
 /**
@@ -45,12 +49,13 @@ export const COLORS = {
  */
 export const GAMES = [
   { id: 'coins', title: 'Coins', unit: 'points', options: ['difficulty'], blurb: 'Grab the lit coin holds with your hands. Quick grabs build a combo (up to x3). 60 seconds.' },
-  { id: 'dodge', title: 'Dodge', unit: 'seconds', options: ['difficulty'], blurb: 'Blocks fall in rows, announced by a dim warning. There is always a free lane your whole body fits through, but it keeps moving. Any part of you in a red block costs a life.' },
+  { id: 'dodge', title: 'Dodge', unit: 'seconds', noHud: true, options: ['difficulty', 'limbs'], blurb: 'Red blocks fall down the wall step by step; a new one waits dim orange at the top first. Keep your whole body out of them. Gaps are always wide enough for you. Corners amber: the camera lost you, the game waits.' },
   { id: 'chaser', title: 'Chaser', unit: 'seconds', options: ['difficulty'], blurb: 'A purple light hunts you across the wall and gets faster. Keep your whole body away from it; grab the green hold to freeze it for a few seconds.' },
 ];
 /** Settings a game can ask for (GAMES[].options); the Games area draws them. */
 export const OPTIONS = {
   difficulty: { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'easy', title: 'Easy' }, { id: 'medium', title: 'Medium' }, { id: 'hard', title: 'Hard' }] },
+  limbs: { id: 'limbs', label: 'Show the holds your hands and feet are on (blue)' },
 };
 export const DIFFICULTIES = OPTIONS.difficulty.choices;
 /** Records are kept per game and difficulty. */
@@ -83,27 +88,42 @@ const COINS = {
 };
 
 /**
- * Dodge. A row of blocks falls; a free LANE runs through every row and always fits the whole body. The lane wanders from row to
- * row by at most (laneCm - bodyCm), so two rows that overlap the body at the same time still share a corridor the body fits
- * through; rows are spaced so that at most two overlap a standing climber; a new lane is never further away than the climber
- * can get (comfortCmS) before the row arrives.
+ * Dodge. Single blocks (a couple of LEDs wide, one LED row high) fall down the wall in steps, all in the same beat: the wall
+ * only needs a new picture when they step, which a slow Bluetooth link can keep up with. A new block first waits dim in the
+ * top row (warning), then falls red. Blocks never leave a gap narrower than the body: two blocks that are on the climber at the
+ * same time either overlap or leave room for the whole body. The climber's whole body counts; a hit is judged on the block
+ * positions the wall shows.
  */
 const DODGE_LEVELS = {
-  // laneCm: lane width at the start, narrowing by laneShrinkCmS per second of play down to bodyCm + laneMarginCm (the body measured wider than bodyCm widens it)
-  easy:   { lives: 5, startSpeedCm: 10, speedGainCm: 0.3,  maxSpeedCm: 24, thicknessCm: 18, laneCm: 150, laneShrinkCmS: 0.15, laneMarginCm: 40, bodyCm: 75, comfortCmS: 15, spacingCm: 140, warnMs: 2500, graceMs: 900, maxBlocks: 2, blockMinCm: 50, blockMaxCm: 100, shrinkCm: 6 },
-  medium: { lives: 3, startSpeedCm: 14, speedGainCm: 0.4,  maxSpeedCm: 32, thicknessCm: 18, laneCm: 125, laneShrinkCmS: 0.2,  laneMarginCm: 30, bodyCm: 75, comfortCmS: 22, spacingCm: 120, warnMs: 1800, graceMs: 700, maxBlocks: 3, blockMinCm: 50, blockMaxCm: 110, shrinkCm: 4 },
-  hard:   { lives: 3, startSpeedCm: 18, speedGainCm: 0.6,  maxSpeedCm: 42, thicknessCm: 20, laneCm: 110, laneShrinkCmS: 0.2,  laneMarginCm: 25, bodyCm: 75, comfortCmS: 30, spacingCm: 105, warnMs: 1200, graceMs: 500, maxBlocks: 3, blockMinCm: 50, blockMaxCm: 120, shrinkCm: 3 },
+  // stepMs: one LED row down per step, from startStepMs to minStepMs over rampS seconds; blocks: how many fall at once (grows the same way)
+  easy:   { lives: 5, startStepMs: 1000, minStepMs: 700, startBlocks: 2, maxBlocks: 4, spawnMs: 2600, minSpawnMs: 1700, blockLeds: 2, aim: 0.35, graceMs: 450, rampS: 150 },
+  medium: { lives: 3, startStepMs: 850,  minStepMs: 560, startBlocks: 2, maxBlocks: 5, spawnMs: 2200, minSpawnMs: 1300, blockLeds: 2, aim: 0.45, graceMs: 350, rampS: 150 },
+  hard:   { lives: 3, startStepMs: 700,  minStepMs: 450, startBlocks: 3, maxBlocks: 6, spawnMs: 1800, minSpawnMs: 1000, blockLeds: 2, aim: 0.55, graceMs: 250, rampS: 120 },
 };
 const DODGE = {
   countdown: 3_000,
+  warnSteps: 3,             // a new block waits this many steps in the top row before it falls
   invulnerableMs: 1_500,    // after a hit nothing else can cost a life for this long
-  hitFlash: 600,
-  secondsPerTick: 10,       // one LED of the score row per this many seconds survived
-  firstRowMs: 1_000,        // the first row appears this long after the start
-  reactMs: 3_000,           // a row never covers the climber's current column if it reaches the climber sooner than this
-  humanReactS: 0.6,         // the lane planner assumes the climber starts moving this long after the warning
-  maxBodyCm: 170,           // widest body the lane adapts to
+  hitFlash: 700,
+  bodyCm: 70,               // body width assumed until the pose says otherwise
+  maxBodyCm: 160,
+  gapMarginCm: 30,          // a gap between blocks is either closed or at least body + this
+  shrinkCm: 3,
+  comfortCmS: 15,           // sideways speed a climber manages without hurrying (reachability of a free gap)
+  reactS: 0.8,              // time to notice a new block              // a body part has to be this far inside a block to count (the edges of a cell are fuzzy)
+  pitchCm: 17,              // LED spacing assumed without an LED map (screen only)
 };
+
+/** LED rows of the playing field for Dodge: [{y, leds:[{pos, x}]}] top to bottom; without a map, a virtual grid (pos null). */
+export function dodgeGrid(wall) {
+  const f = wall.field ?? { x0: 0, y0: 0, x1: wall.RW, y1: wall.RH };
+  const rows = (wall.ledRows || []).map((r) => ({ y: r.reduce((t, l) => t + l.y, 0) / r.length, leds: r.filter((l) => l.x >= f.x0 && l.x <= f.x1).map((l) => ({ pos: l.pos, x: l.x })) }))
+    .filter((r) => r.leds.length && r.y >= f.y0 && r.y <= f.y1);
+  if (rows.length >= 4) return { rows, pitchX: wall.colPitchPx || DODGE.pitchCm * wall.pxPerCm, pitchY: wall.rowPitchPx || DODGE.pitchCm * wall.pxPerCm, mapped: true };
+  const p = DODGE.pitchCm * wall.pxPerCm, out = [];
+  for (let y = f.y0 + p / 2; y <= f.y1; y += p) { const leds = []; for (let x = f.x0 + p / 2; x <= f.x1; x += p) leds.push({ pos: null, x }); out.push({ y, leds }); }
+  return { rows: out, pitchX: p, pitchY: p, mapped: false };
+}
 
 /**
  * Chaser. The hunter flies towards the body centre; reaching the core of the body (torso, head) costs a life, then it restarts far
@@ -298,175 +318,222 @@ export class CoinGame extends Game {
   }
 }
 
-/** Blocks fall in rows with a free lane for the whole body; any body part in a red block (after a short grace) costs a life. */
+/** Single blocks fall in steps; any body part in a red block (after a short grace) costs a life. */
 export class DodgeGame extends Game {
   constructor(holds, wall, rand, difficulty = 'medium') {
     super(holds, wall, rand);
     this.difficulty = DODGE_LEVELS[difficulty] ? difficulty : 'medium';
     this.cfg = { ...DODGE, ...DODGE_LEVELS[this.difficulty] };
     this.sweepColor = COLORS.danger;
+    this.grid = dodgeGrid(wall);
     this.lives = this.cfg.lives;
-    this.rows = [];          // {y (px, centre), blocks:[{x0,x1}], lane:{x0,x1}, warnUntil, live}: a row first warns (dim, still), then falls (red)
-    this.nextRowAt = 0;
-    this.lane = null;        // centre of the last lane (px)
+    this.blocks = [];        // {id, row, cx (px), w (px), waitSteps (>0: warning in the top row), hitUntil}
+    this.nextId = 1;
+    this.nextStepAt = 0;
+    this.nextSpawnAt = 0;
     this.inBlockSince = null;
     this.invulnerableUntil = -Infinity;
     this.hitUntil = -Infinity;
-    this.flashes = [];       // hold flashes of the contact fallback
     this.survived = 0;       // seconds
     this.bodyCm = this.cfg.bodyCm;
+    this.seen = false;       // body tracked in the last update (screen: "the camera sees you")
+    this.steps = 0;
   }
 
-  get showsBody() { return true; }
   get needsBody() { return true; }
-  speedCm() { return Math.min(this.cfg.maxSpeedCm, this.cfg.startSpeedCm + this.cfg.speedGainCm * this.survived); }
-  /** Bar thickness in px: at least about 1.15 LED rows, so that every row of LEDs is passed (never skipped between two rows). */
-  get thicknessPx() { return Math.max(this.px(this.cfg.thicknessCm), 1.15 * (this.wall.rowPitchPx || 0)); }
-  get halfRow() { return this.thicknessPx / 2; }
+  /** 0 at the start, 1 after rampS seconds. */
+  get ramp() { return clamp(this.survived / this.cfg.rampS, 0, 1); }
+  stepMs() { return Math.round(this.cfg.startStepMs + (this.cfg.minStepMs - this.cfg.startStepMs) * this.ramp); }
+  /** Falling speed in cm/s (screen and log only). */
+  speedCm() { return this.cm(this.grid.pitchY) / (this.stepMs() / 1000); }
+  maxBlocks() { return Math.round(this.cfg.startBlocks + (this.cfg.maxBlocks - this.cfg.startBlocks) * this.ramp); }
+  spawnMs() { return this.cfg.spawnMs + (this.cfg.minSpawnMs - this.cfg.spawnMs) * this.ramp; }
+  get blockW() { return this.cfg.blockLeds * this.grid.pitchX; }
+  get rowsN() { return this.grid.rows.length; }
 
-  /** Lane width: the configured one narrowing over time, never less than the (measured) body plus a margin. */
-  _laneCm() { return Math.max(this.cfg.laneCm - this.cfg.laneShrinkCmS * this.survived, this.bodyCm + this.cfg.laneMarginCm); }
+  /** The rectangle a block covers on the wall (where it is shown). */
+  rectOf(b) {
+    const r = this.grid.rows[b.row], h = this.grid.pitchY / 2;
+    return { x0: b.cx - b.w / 2, x1: b.cx + b.w / 2, y0: r.y - h, y1: r.y + h };
+  }
+  /** LEDs of a block: those of its row within its width (at least the nearest one). */
+  ledsOf(b) {
+    const leds = this.grid.rows[b.row].leds, half = b.w / 2 + 0.2 * this.grid.pitchX;
+    const inside = leds.filter((l) => Math.abs(l.x - b.cx) <= half);
+    if (inside.length) return inside;
+    return [leds.reduce((best, l) => (Math.abs(l.x - b.cx) < Math.abs(best.x - b.cx) ? l : best))];
+  }
+  /** Row of the LED grid nearest to y (px). */
+  rowAt(y) {
+    let best = 0;
+    this.grid.rows.forEach((r, i) => { if (Math.abs(r.y - y) < Math.abs(this.grid.rows[best].y - y)) best = i; });
+    return best;
+  }
+
+  /** Body width the gaps are made for: the measured one, within limits. */
+  get needPx() { return this.px(clamp(this.bodyCm, this.cfg.bodyCm, this.cfg.maxBodyCm) + this.cfg.gapMarginCm); }
 
   /**
-   * The next row: where its lane is and which blocks it has. The lane moves by at most (laneW - bodyW) from the previous one (so two
-   * rows on the body at the same time share a corridor the body fits through), stays inside the field, and - as far as that rule
-   * allows - never ends up further from the climber than they can get before the row arrives (comfortCmS, after a reaction time).
-   * When the climber was knocked far away from the lane the lane moves towards them by the maximum. Blocks fill part of the space
-   * left and right of the lane, never in it.
+   * Would a block at cx (virtual row rowOffset) leave a gap narrower than the body next to a block it shares the climber with? All
+   * blocks move in the same beat, so their distance in rows never changes: blocks less than a body height apart can be on the
+   * climber together. Their spans must leave every gap either closed or body-wide, and at least one body-wide gap.
    */
-  _planRow(body) {
-    const f = this.field, laneW = Math.min(this.px(this._laneCm()), f.x1 - f.x0), half = laneW / 2, speed = this.px(this.speedCm());
-    const minC = f.x0 + half, maxC = f.x1 - half, bodyPx = this.px(this.bodyCm);
-    const anchor = body?.centre?.x ?? this.lane ?? (f.x0 + f.x1) / 2;
-    const prev = this.lane ?? clamp(anchor, minC, maxC);
-    const maxShift = Math.max(0, laneW - bodyPx);
-    const shift = (this.rand() * 2 - 1) * maxShift * (0.5 + 0.5 * this.rand());   // random walk: a climber who stands still is eventually left behind
-    // time the climber has before the row's lower edge reaches the top of their body, minus a reaction time
-    const topOfBody = body?.bounds?.y0 ?? this.wall.RH / 2;
-    const arrivalS = Math.max(0, this.cfg.warnMs / 1000 + Math.max(0, topOfBody - f.y0 - this.thicknessPx) / Math.max(1, speed) - this.cfg.humanReactS);
-    const reach = this.px(this.cfg.comfortCmS) * arrivalS + Math.max(0, half - bodyPx / 2);
-    const lo = Math.max(prev - maxShift, anchor - reach, minC), hi = Math.min(prev + maxShift, anchor + reach, maxC);
-    const c = lo <= hi ? clamp(prev + shift, lo, hi) : clamp(clamp(anchor, prev - maxShift, prev + maxShift), minC, maxC);
-    const lane = { x0: c - half, x1: c + half };
-    return { lane, blocks: this._blocksAround(lane, body, arrivalS * 1000 < this.cfg.reactMs) };
+  _pinches(cx, rowOffset, bodyRows, body = null) {
+    const w = this.blockW, need = this.needPx, f = this.field;
+    const near = this.blocks.filter((b) => Math.abs(this._vrow(b) - rowOffset) <= bodyRows);
+    // every neighbour on its own: overlapping (one obstacle) or a body-wide gap, never a gap that only looks passable
+    for (const b of near) { const g = Math.abs(b.cx - cx) - (b.w + w) / 2; if (g > 0 && g < need) return true; }
+    const spans = [...near.map((b) => [b.cx - b.w / 2, b.cx + b.w / 2]), [cx - w / 2, cx + w / 2]].sort((a, b) => a[0] - b[0]);
+    // merge overlapping spans; every gap between two of them must be 0 (closed) or >= need, and one free gap must fit the body
+    const merged = [];
+    for (const s of spans) { const last = merged[merged.length - 1]; if (last && s[0] <= last[1]) last[1] = Math.max(last[1], s[1]); else merged.push([...s]); }
+    const free = [[f.x0, merged[0][0]], ...merged.slice(1).map((m, i) => [merged[i][1], m[0]]), [merged[merged.length - 1][1], f.x1]].filter(([a, b]) => b - a >= need);
+    if (!free.length) return true;
+    if (!body?.centre) return false;
+    // the climber must be able to get into a free gap before the new block reaches them: reach = comfortable speed x time left
+    const rowsToBody = Math.max(0, this.rowAt(body.bounds?.y0 ?? body.centre.y)) + this.cfg.warnSteps;
+    const reach = this.px(this.cfg.comfortCmS) * Math.max(0, (rowsToBody * this.stepMs()) / 1000 - this.cfg.reactS);
+    const x = body.centre.x, half = need / 2, bw = (body.bounds ? body.bounds.x1 - body.bounds.x0 : this.px(this.bodyCm)) / 2;
+    // blocks on the body right now are walls: the climber cannot cross them before they have passed below
+    const top = this.rowAt(body.bounds?.y0 ?? body.centre.y), bottom = this.rowAt(body.bounds?.y1 ?? body.centre.y);
+    const walls = this.blocks.filter((b) => b.waitSteps === 0 && b.row >= top - 1 && b.row <= bottom);
+    return !free.some(([a, b]) => {
+      const tx = clamp(x, a + half, b - half);
+      if (Math.abs(tx - x) > reach) return false;
+      const lo = Math.min(x, tx) - bw, hi = Math.max(x, tx) + bw;
+      return !walls.some((wb) => wb.cx + wb.w / 2 > lo && wb.cx - wb.w / 2 < hi && !(wb.cx + wb.w / 2 > x - bw && wb.cx - wb.w / 2 < x + bw));
+    });
   }
+  /** Row counted on one line for all blocks: a waiting block is above the top row by its remaining steps. Every step adds 1 to all. */
+  _vrow(b) { return b.row - b.waitSteps; }
 
-  /** Random blocks left and right of the lane (1..maxBlocks); a row without any block is possible and fine. */
-  _blocksAround(lane, body, tooSoon) {
-    const f = this.field, blocks = [];
-    const bw = () => this.px(this.cfg.blockMinCm + this.rand() * (this.cfg.blockMaxCm - this.cfg.blockMinCm));
-    const sides = [{ x0: f.x0, x1: lane.x0 }, { x1: f.x1, x0: lane.x1 }];
-    const n = 1 + Math.floor(this.rand() * this.cfg.maxBlocks);
-    for (let i = 0; i < n; i++) {
-      const side = sides[Math.floor(this.rand() * 2)], room = side.x1 - side.x0, w = Math.min(bw(), room);
-      if (room < this.px(this.cfg.blockMinCm) * 0.8) continue;
-      const x0 = side.x0 + this.rand() * (room - w);
-      const b = { x0, x1: x0 + w };
-      if (blocks.some((o) => b.x0 < o.x1 + this.px(15) && b.x1 > o.x0 - this.px(15))) continue; // blocks keep some air between them
-      if (tooSoon && body?.bounds && b.x1 > body.bounds.x0 - this.px(20) && b.x0 < body.bounds.x1 + this.px(20)) continue; // a row that arrives very soon stays off the climber
-      blocks.push(b);
+  /** A new block in the top row: often above the climber (that is the game), never a pinch, never right on top of a climber up high. */
+  _spawn(body) {
+    const f = this.field, w = this.blockW, bodyRows = Math.max(2, Math.ceil(this.px(170) / this.grid.pitchY));
+    const topRow = body?.bounds ? this.rowAt(body.bounds.y0) : this.rowsN;
+    const tooHigh = topRow <= this.cfg.warnSteps + 2; // the climber is near the top: a block above them would arrive with no time to react
+    for (let attempt = 0; attempt < 12; attempt++) {
+      let cx;
+      if (body?.centre && !tooHigh && this.rand() < this.cfg.aim) cx = body.centre.x + (this.rand() * 2 - 1) * this.px(this.bodyCm) * 0.6;
+      else cx = f.x0 + w / 2 + this.rand() * (f.x1 - f.x0 - w);
+      cx = clamp(cx, f.x0 + w / 2, f.x1 - w / 2);
+      if (tooHigh && body?.bounds && cx + w / 2 > body.bounds.x0 - this.px(25) && cx - w / 2 < body.bounds.x1 + this.px(25)) continue;
+      if (this.blocks.some((b) => b.waitSteps > 0 && Math.abs(b.cx - cx) < w * 1.5)) continue; // two warnings side by side read as one
+      if (this._pinches(cx, -this.cfg.warnSteps, bodyRows, body)) continue;
+      this.blocks.push({ id: this.nextId++, row: 0, cx, w, waitSteps: this.cfg.warnSteps, hitUntil: -Infinity });
+      return true;
     }
-    if (!blocks.length) {            // a row should not be empty: one block at the outer end of the roomier side (away from the lane)
-      const side = sides.slice().sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0))[0], w = Math.min(this.px(this.cfg.blockMinCm), side.x1 - side.x0);
-      if (w > 0) {
-        const left = side.x0 === f.x0, b = left ? { x0: side.x0, x1: side.x0 + w } : { x0: side.x1 - w, x1: side.x1 };
-        if (!(tooSoon && body?.bounds && b.x1 > body.bounds.x0 - this.px(20) && b.x0 < body.bounds.x1 + this.px(20))) blocks.push(b);
-      }
-    }
-    return blocks;
-  }
-
-  /** The red areas that count right now (falling rows only), as rectangles. */
-  _dangerRects() {
-    const half = this.halfRow, out = [];
-    for (const r of this.rows) if (r.live) for (const b of r.blocks) out.push({ x0: b.x0, x1: b.x1, y0: r.y - half, y1: r.y + half });
-    return out;
-  }
-
-  /** Is the hold under a falling block? (used by the contact fallback and the screen mirror) */
-  isDanger(h) { return this._dangerRects().some((z) => h.cx >= z.x0 && h.cx <= z.x1 && h.cy >= z.y0 && h.cy <= z.y1); }
-
-  /** Is any part of the climber in a falling block? Uses the body when known, else the holds the hands and feet are on. */
-  _touching(ctx) {
-    const rects = this._dangerRects();
-    if (!rects.length) return false;
-    if (ctx.body?.tracked) return rects.some((z) => ctx.body.hitsRect(z, this.cfg.shrinkCm).hit);
-    for (const id of this.held(ctx.contacts)) { const h = this.byId.get(id); if (h && this.isDanger(h)) return true; }
     return false;
   }
 
+  /** One beat: waiting blocks count down, falling ones move a row; blocks below the last row are gone. */
+  _step() {
+    this.steps++;
+    for (const b of this.blocks) { if (b.waitSteps > 0) b.waitSteps--; else b.row++; }
+    this.blocks = this.blocks.filter((b) => b.row < this.rowsN);
+  }
+
+  /** Falling blocks whose rectangle a body part is in (well inside, see shrinkCm). */
+  _hitBlock(ctx) {
+    const falling = this.blocks.filter((b) => b.waitSteps === 0);
+    if (ctx.body?.tracked) return falling.find((b) => ctx.body.hitsRect(this.rectOf(b), this.cfg.shrinkCm).hit) ?? null;
+    for (const id of this.held(ctx.contacts)) {
+      const h = this.byId.get(id);
+      if (!h) continue;
+      const b = falling.find((x) => { const r = this.rectOf(x); return h.cx >= r.x0 && h.cx <= r.x1 && h.cy >= r.y0 && h.cy <= r.y1; });
+      if (b) return b;
+    }
+    return null;
+  }
+
   update(now, arg) {
-    const ctx = contextOf(arg), dt = this.advance(now, ctx.tracked) / 1000, t = this.t;
+    const ctx = contextOf(arg), t = (this.advance(now, ctx.tracked), this.t);
+    this.seen = !!ctx.body?.tracked;
     if (ctx.body?.bounds) this.bodyCm = clamp(this.cm(ctx.body.bounds.x1 - ctx.body.bounds.x0), this.cfg.bodyCm, this.cfg.maxBodyCm);
-    if (this.phase === 'ready' && t >= this.cfg.countdown) { this.phase = 'running'; this.runStart = t; this.nextRowAt = t + this.cfg.firstRowMs; }
+    if (this.phase === 'ready' && t >= this.cfg.countdown) { this.phase = 'running'; this.runStart = t; this.nextStepAt = t + this.stepMs(); this.nextSpawnAt = t; }
     if (this.phase === 'running' && !this.paused) {
       this.survived = (t - this.runStart) / 1000;
-      const v = this.px(this.speedCm());
-      for (const r of this.rows) {
-        if (!r.live && t >= r.warnUntil) r.live = true;
-        if (r.live) r.y += v * dt;
+      while (t >= this.nextStepAt) { this._step(); this.nextStepAt += this.stepMs(); }
+      if (t >= this.nextSpawnAt) {
+        if (this.blocks.length < this.maxBlocks()) this._spawn(ctx.body?.tracked ? ctx.body : null);
+        this.nextSpawnAt = t + this.spawnMs();
       }
-      // a row leaves once its upper edge is below the last LED row: below that it would be deadly but invisible
-      this.rows = this.rows.filter((r) => r.y - this.halfRow < this.field.y1 - (this.wall.rowPitchPx || 0) / 2);
-      if (t >= this.nextRowAt) {
-        const row = this._planRow(ctx.body?.tracked ? ctx.body : null);
-        this.lane = (row.lane.x0 + row.lane.x1) / 2;
-        this.rows.push({ y: this.field.y0 + this.halfRow, blocks: row.blocks, lane: row.lane, warnUntil: t + this.cfg.warnMs, live: false });
-        // rows are spaced so that at most two overlap a standing climber (spacingCm) and never closer than the warning allows
-        this.nextRowAt = t + Math.max(this.cfg.warnMs, (this.cfg.spacingCm / this.speedCm()) * 1000);
-      }
-      // any body part in a falling block gets a moment to get out (graceMs); one hit at a time, then a short shield
-      if (this._touching(ctx)) {
+      const hit = this._hitBlock(ctx);
+      if (hit && t >= this.invulnerableUntil) {
         this.inBlockSince ??= t;
-        // the grace time counts from the end of the shield: one block that stays on the climber costs a life per grace period, not per shield
-        if (t - Math.max(this.inBlockSince, this.invulnerableUntil) >= this.cfg.graceMs) {
+        if (t - this.inBlockSince >= this.cfg.graceMs) {
           this.lives--;
+          hit.hitUntil = t + this.cfg.hitFlash;
           this.invulnerableUntil = t + this.cfg.invulnerableMs;
           this.hitUntil = t + this.cfg.hitFlash;
           this.inBlockSince = null;
           if (this.lives <= 0) this.finish();
         }
-      } else this.inBlockSince = null;
+      } else if (!hit) this.inBlockSince = null;
       this.score = Math.floor(this.survived);
     }
-    this.flashes = this.flashes.filter((f) => f.until > t);
     this.remember(ctx.contacts);
   }
 
-  /** Holds under a falling block (screen mirror, and the lit holds when there is no LED field). */
+  /** Colour of a block right now. */
+  colorOf(b) { return this.t < b.hitUntil ? COLORS.hit : b.waitSteps > 0 ? COLORS.warn : COLORS.danger; }
+
+  /** Holds under a block (screen without an LED map). */
   get lit() {
     const m = new Map();
     if (this.phase !== 'running') return m;
-    for (const h of this.holds) if (this.isDanger(h)) m.set(h.id, COLORS.danger);
+    for (const b of this.blocks) { const r = this.rectOf(b), c = this.colorOf(b); for (const h of this.holds) if (!m.has(h.id) && h.cx >= r.x0 && h.cx <= r.x1 && h.cy >= r.y0 && h.cy <= r.y1) m.set(h.id, c); }
     return m;
   }
-  get flashLit() { return new Map(); }
 
-  /** Blocks as areas: falling ones red (first, they win), announced ones dim. */
-  get zones() {
-    if (this.phase !== 'running') return [];
-    const half = this.halfRow, out = [];
-    for (const live of [true, false]) for (const r of this.rows) if (r.live === live) for (const b of r.blocks) out.push({ x0: b.x0, x1: b.x1, y0: r.y - half, y1: r.y + half, color: live ? COLORS.danger : COLORS.warn, soft: !live });
+  /** The middle row's LEDs nearest the centre (countdown dots, go flash). */
+  _centreLeds(n) {
+    const row = this.grid.rows[Math.floor(this.rowsN / 2)], cx = (this.field.x0 + this.field.x1) / 2;
+    return [...row.leds].sort((a, b) => Math.abs(a.x - cx) - Math.abs(b.x - cx)).slice(0, n).sort((a, b) => a.x - b.x);
+  }
+  /** The outermost LEDs of the field (top/bottom row ends): the "pause" signal. */
+  _cornerLeds() {
+    const top = this.grid.rows[0].leds, bottom = this.grid.rows[this.rowsN - 1].leds;
+    return [top[0], top[top.length - 1], bottom[0], bottom[bottom.length - 1]];
+  }
+
+  /**
+   * What the wall shows, as LEDs: few and steady. Countdown: 3/2/1 white dots in the middle; start: a short green flash; running:
+   * the blocks; paused (camera lost the climber): the four corners amber; over: a red line running down, then dark.
+   */
+  wallLeds() {
+    const out = [], put = (leds, c) => { for (const l of leds) if (l.pos != null) out.push({ pos: l.pos, color: c }); };
+    if (this.phase === 'ready') { put(this._centreLeds(this.countdownLeft(this.cfg.countdown) || 1), COLORS.countdown); return out; }
+    if (this.phase === 'over') {
+      const row = Math.floor((this.t - this.overAt) / 110);
+      if (row < this.rowsN) put(this.grid.rows[row].leds.filter((_, i) => i % 2 === 0), this.record ? COLORS.record : COLORS.danger);
+      return out;
+    }
+    if (this.paused) { put(this._cornerLeds(), COLORS.paused); return out; }
+    if (this.t - this.runStart < GO_MS) put(this._centreLeds(5), COLORS.go);
+    for (const b of this.blocks) put(this.ledsOf(b), this.colorOf(b));
     return out;
   }
 
   output() {
+    const running = this.phase === 'running' && !this.paused;
     return {
       lit: this.lit,
-      wallLit: new Map(),      // the obstacles are areas on the wall (zones): no extra hold colours that would hide the overlap colour
-      flash: this.flashLit,
-      zones: this.zones, marks: [],
-      bodyTint: this.t < this.hitUntil ? COLORS.hit : null,
-      hud: {
-        top: { kind: 'segments', count: this.cfg.lives, lit: this.lives, color: COLORS.danger },
-        bottom: { kind: 'ticks', count: Math.floor(this.survived / this.cfg.secondsPerTick) },
-      },
-      fx: this.effect(this.cfg.countdown),
+      wallLit: new Map(),
+      flash: new Map(),
+      leds: this.wallLeds(),
+      zones: [], marks: [],
+      screenZones: this.phase === 'running' ? this.blocks.map((b) => ({ ...this.rectOf(b), color: this.colorOf(b) })) : [],
+      limbs: running,          // hands and feet on the wall only while playing
+      limbColor: COLORS.you,
+      bodyTint: null,
+      hud: null,
+      fx: null,
     };
   }
 
   state() {
-    return { phase: this.phase, paused: this.paused, score: this.score, lives: this.lives, maxLives: this.cfg.lives, countdown: this.countdownLeft(this.cfg.countdown), speedCm: Math.round(this.speedCm()) };
+    return { phase: this.phase, paused: this.paused, score: this.score, lives: this.lives, maxLives: this.cfg.lives, countdown: this.countdownLeft(this.cfg.countdown), speedCm: Math.round(this.speedCm()), blocks: this.blocks.length, seen: this.seen };
   }
 }
 
