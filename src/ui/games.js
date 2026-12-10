@@ -23,13 +23,15 @@ export function GamesPanel() {
       : !l.running ? html`<div class="note warn">Tracking is off: games use the hand and foot contacts.</div><${Btn} kind="primary wide big" onClick=${() => app.startLive('games')}>Start tracking<//>`
       : html`<div class=${`note ${l.person ? 'ok' : 'warn'}`}>${l.person ? 'Climber tracked' : 'No climber detected'}</div>`}
     ${l.error && html`<div class="note bad">${l.error}</div>`}
-    <${Section} title="Choose a game" hint="Everything a game needs lights up on the wall itself (targets, obstacles, time, lives, score), and your hands and feet always show in their colour: cyan for hands, orange for feet. The screen only mirrors it.">
+    <${Section} title="Choose a game" hint="Everything a game needs lights up on the wall itself. The phone only starts and stops it: put it down and climb.">
       <div class="game-list">${GAMES.map((x) => html`<button class=${`game-card ${g.id === x.id ? 'on' : ''}`} disabled=${playing} onClick=${() => app.selectGame(x.id)}><b>${x.title}</b><span>${x.blurb}</span><em>Best (${DIFFICULTY_TITLE[g.opts.difficulty]}): ${formatScore(x.id, best(x.id))}</em></button>`)}</div>
     <//>
     <${Section} title=${`${game.title} settings`}>
-      ${game.options.map((id) => OPTIONS[id]).map((o) => html`<div class="field"><span>${o.label}</span></div>${html`<${Seg} value=${g.opts[o.id]} onChange=${(v) => !playing && app.setGameOpts({ [o.id]: v })} options=${o.choices.map((c) => ({ id: c.id, label: c.title }))} />`}`)}
-      <label class="check"><input type="checkbox" checked=${g.opts.hud} disabled=${playing} onChange=${(e) => app.setGameOpts({ hud: e.target.checked })} /><span>Show time, lives and score on the wall</span></label>
-      <p class="hint">Uses the top row (time / lives), the left column (combo / speed) and the bottom row (score) of the LEDs; the holds on them are not part of the game.</p>
+      ${game.options.map((id) => OPTIONS[id]).map((o) => (o.choices
+        ? html`<div class="field"><span>${o.label}</span></div><${Seg} value=${g.opts[o.id]} onChange=${(v) => !playing && app.setGameOpts({ [o.id]: v })} options=${o.choices.map((c) => ({ id: c.id, label: c.title }))} />`
+        : html`<label class="check"><input type="checkbox" checked=${g.opts[o.id] !== false} disabled=${playing} onChange=${(e) => app.setGameOpts({ [o.id]: e.target.checked })} /><span>${o.label}</span></label>`))}
+      ${!game.noHud && html`<label class="check"><input type="checkbox" checked=${g.opts.hud} disabled=${playing} onChange=${(e) => app.setGameOpts({ hud: e.target.checked })} /><span>Show time, lives and score on the wall</span></label>
+      <p class="hint">Uses the top row (time / lives), the left column (combo / speed) and the bottom row (score) of the LEDs; the holds on them are not part of the game.</p>`}
       ${playing ? html`<${Btn} kind="danger wide" onClick=${() => app.stopGame()}>Stop<//>` : html`<${Btn} kind="primary wide" disabled=${!l.running} onClick=${() => app.startGame()}>Start ${game.title}<//>`}
       ${playing ? html`<p class="hint">${g.info.onWall ? `On the wall · ${g.info.playable} playable holds${g.info.hud ? ' · status on the edges' : ''}` : 'Screen only: connect the board and scan the LEDs to play on the wall.'}</p>` : !connected && html`<p class="hint">Board not connected: the game runs on screen only.</p>`}
     <//>
@@ -63,11 +65,11 @@ export function GameHud() {
   const st = g.state, id = g.current, over = st.phase === 'over', best = g.best[recordKey(id, g.opts.difficulty)] || 0;
   let line;
   if (id === 'walltest') line = over ? html`<b>Wall test</b><span>Done</span>` : html`<b>Wall test</b><span>Watch the wall</span><span>${mmss(st.secondsLeft)}</span>`;
-  else if (st.paused && !over) line = html`<b>Tracking lost</b><span>The game is paused until the climber is seen again</span>`;
+  else if (st.paused && !over) line = html`<b>Tracking lost</b><span>The game is paused until the camera sees the climber again (the wall corners light amber)</span>`;
   else if (st.phase === 'ready') line = html`<b>Get ready</b><span class="big">${st.countdown}</span>`;
   else if (id === 'coins') line = over ? html`<b>Time is up</b><span class="big">${st.score}</span><span>coins score · best ${best}</span>` : html`<b>Coins</b><span class="big">${st.score}</span><span>${st.combo > 1 ? `combo ×${st.combo}` : ''}</span><span>${mmss(st.secondsLeft)}</span>`;
   else if (id === 'chaser') line = over ? html`<b>Caught</b><span class="big">${st.score} s</span><span>survived · best ${best} s</span>` : html`<b>Chaser</b><span class="big">${st.score} s</span><span class="hearts">${'♥'.repeat(st.lives)}${'♡'.repeat(Math.max(0, st.maxLives - st.lives))}</span>${st.frozen ? html`<span>frozen</span>` : ''}`;
-  else line = over ? html`<b>Game over</b><span class="big">${st.score} s</span><span>survived · best ${best} s</span>` : html`<b>Dodge</b><span class="big">${st.score} s</span><span class="hearts">${'♥'.repeat(st.lives)}${'♡'.repeat(Math.max(0, st.maxLives - st.lives))}</span>`;
+  else line = over ? html`<b>Game over</b><span class="big">${st.score} s</span><span>survived · best ${best} s</span>` : html`<b>Dodge</b><span class="big">${st.score} s</span><span class="hearts">${'♥'.repeat(st.lives)}${'♡'.repeat(Math.max(0, st.maxLives - st.lives))}</span><span class=${st.seen ? 'ok-t' : 'warn-t'}>${st.seen ? 'Camera sees you' : 'Camera does not see you'}</span>`;
   const again = () => (id === 'walltest' ? app.startWallTest() : app.startGame(id));
   return html`<div class=${`game-hud ${over ? 'over' : ''}`}>${line}${over && html`<span class="hud-btns"><button class="btn primary" onClick=${again}>${id === 'walltest' ? 'Run again' : 'Play again'}</button><button class="btn" onClick=${() => app.stopGame()}>Close</button></span>`}</div>`;
 }

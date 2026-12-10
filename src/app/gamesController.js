@@ -3,6 +3,8 @@
 // on the LED field in src/game/wallhud.js; this file is only the glue to the app (tracker, board, state).
 
 import { createGame, GAMES, OPTIONS, COLORS, recordKey } from '../game/games.js';
+/** While a game runs, one log line per this many ms (pose rate, body seen, wall delay): the next wall test shows what was slow. */
+const GAME_LOG_MS = 10_000;
 import { BodyModel } from '../game/body.js';
 import { WallTest } from '../game/walltest.js';
 import { buildLayout, composeWall, isReserved } from '../game/wallhud.js';
@@ -46,7 +48,7 @@ export class GamesController {
     } catch { /* corrupt storage: start fresh */ }
     const difficulty = OPTIONS.difficulty.choices.some((c) => c.id === opts.difficulty) ? opts.difficulty : a.s.game.opts.difficulty;
     const def = a.s.game.opts;
-    a.set({ game: { ...a.s.game, best, opts: { difficulty, hud: opts.hud ?? def.hud, sound: opts.sound ?? def.sound, volume: Number.isFinite(opts.volume) ? Math.min(1, Math.max(0, opts.volume)) : def.volume } } });
+    a.set({ game: { ...a.s.game, best, opts: { difficulty, hud: opts.hud ?? def.hud, limbs: opts.limbs ?? def.limbs ?? true, sound: opts.sound ?? def.sound, volume: Number.isFinite(opts.volume) ? Math.min(1, Math.max(0, opts.volume)) : def.volume } } });
     this._applySound();
   }
 
@@ -61,6 +63,7 @@ export class GamesController {
     if (a.s.game.active) { patch = {}; }
     if (patch.difficulty !== undefined && OPTIONS.difficulty.choices.some((c) => c.id === patch.difficulty)) opts.difficulty = patch.difficulty;
     if (patch.hud !== undefined) opts.hud = !!patch.hud;
+    if (patch.limbs !== undefined) opts.limbs = !!patch.limbs;
     a.set({ game: { ...a.s.game, opts } });
     try { localStorage.setItem(OPTS_KEY, JSON.stringify(opts)); } catch { /* storage unavailable */ }
     this._applySound();
@@ -79,7 +82,7 @@ export class GamesController {
     const onWall = !!(a.board?.connected && mapped);
     const strips = onWall && hud && !!layout?.hud;
     const playable = mapped ? holds.filter((h) => h.led != null && !(strips && isReserved(layout, h.led))) : holds;
-    const wall = { ...a.wallDims, ...this._field(playable, layout, strips) };
+    const wall = { ...a.wallDims, ...this._field(playable, layout, strips), ledRows: layout ? layout.rows.map((r) => r.filter((l) => !(strips && isReserved(layout, l.pos)))).filter((r) => r.length) : null };
     return { holds: playable, layout: onWall ? layout : null, hud: strips, onWall, wall };
   }
 
@@ -127,13 +130,15 @@ export class GamesController {
   start(id = this.app.s.game.id) {
     const a = this.app;
     if (!a.tracking || !a.tracker) { a.toast('Start tracking first: games use the climber\'s hand and foot contacts.'); return; }
-    const plan = this.plan();
+    const plan = this.plan(GAMES.find((x) => x.id === id)?.noHud ? { hud: false } : undefined);
     if (plan.holds.length < MIN_PLAYABLE_HOLDS) { a.toast('Too few playable holds. Scan the LEDs first so the holds have lights.', 'error'); return; }
     this.stop(false);
     const { difficulty } = a.s.game.opts;
     const lagMs = plan.onWall ? this.wallLagMs() : 0;
     const game = createGame(id, plan.holds, plan.wall, rng((Date.now() ^ (performance.now() * 1000)) >>> 0), difficulty, { lagMs });
     this._begin(game, plan, id);
+    a.throttle?.reset(); // the pose rate drops a little when a game starts: that is not the phone overheating
+    this._stats = { at: performance.now(), frames: 0, seen: 0, leds: 0, sent: 0 };
     a.log('game', { start: id, difficulty, playable: plan.holds.length, onWall: plan.onWall, hud: plan.hud, wallLagMs: lagMs, graceBonusMs: game.lagBonusMs });
     // without a board the game still runs, but only on screen: say so, it looks the same on the phone
     if (!plan.onWall) a.toast(a.board?.connected ? 'No LED map: this game only shows on screen. Scan the LEDs in the Board step.' : 'The board is not connected: this game only shows on screen. Connect it in the Board step (needs Chrome).', 'error');
@@ -164,7 +169,7 @@ export class GamesController {
   }
 
   /** The holds the hands and feet are on, in the limb colours: what the system believes, visible on the wall at all times. */
-  _limbLeds() {
+  _limbLeds(color = null) {
     const t = this.app.tracker;
     if (!t) return [];
     const m = new Map();
@@ -172,7 +177,7 @@ export class GamesController {
       const h = this.holdsById.get(t.contacts[limb]);
       if (h?.led == null) continue;
       const [r, g, b] = LIMB_COLORS[limb];
-      m.set(h.led, { pos: h.led, color: { r, g, b } });
+      m.set(h.led, { pos: h.led, color: color ?? { r, g, b } });
     }
     return [...m.values()];
   }
@@ -202,6 +207,17 @@ export class GamesController {
     }
   }
 
+  /** A log line every GAME_LOG_MS: pose frames per second, how often the body was seen, LEDs per frame, wall delay. */
+  _logStats(now, leds, body) {
+    const st = this._stats, a = this.app;
+    if (!st) return;
+    st.frames++; st.leds += leds; if (body) st.seen++;
+    if (now - st.at < GAME_LOG_MS) return;
+    const m = (k) => { const v = a.meter?.stats(k); return v ? Math.round(v.median) : null; };
+    a.log('game', { id: a.s.game.current, poseFps: a.s.live.fps, bodySeenPct: Math.round((100 * st.seen) / st.frames), ledsPerFrame: Math.round(st.leds / st.frames), ledFrameMs: m('ledFrame'), ledWriteMs: m('ledWrite'), poseMs: m('pose'), throttled: a.s.health?.throttled ?? null, state: a.game?.state?.(now) });
+    this._stats = { at: now, frames: 0, seen: 0, leds: 0 };
+  }
+
   /** One frame: advance the game, build what the wall shows, send it, refresh the screen. */
   tick(now) {
     const a = this.app, g = a.game;
@@ -220,10 +236,13 @@ export class GamesController {
       this.boneLeds ??= this.body.boneLeds(this.layout.leds, this.boneRadiusPx);
       body = { leds: this.boneLeds, color: out.bodyTint ?? COLORS.body, overlapColor: COLORS.overlap };
     }
-    const frame = composeWall(this.layout, { status: out.status ?? a.statusColor?.(now), flashLeds: this._holdLeds(out.flash), limbLeds: this._limbLeds(), holdLeds: this._holdLeds(out.wallLit ?? out.lit), marks: out.marks, zones: out.zones, body, hud: out.hud, fx: out.fx }, { hudOn: this.hud });
-    a.showLit = out.lit; a.showZones = out.zones; a.showMarks = out.marks;
+    // no phone warnings on the wall during a game: a lit LED there is read as part of the game (the phone says it instead)
+    const limbs = out.limbs !== false && a.s.game.opts.limbs !== false ? this._limbLeds(out.limbColor) : [];
+    const frame = composeWall(this.layout, { status: out.status ?? null, flashLeds: this._holdLeds(out.flash), gameLeds: out.leds, limbLeds: limbs, holdLeds: this._holdLeds(out.wallLit ?? out.lit), marks: out.marks, zones: out.zones, body, hud: out.hud, fx: out.fx }, { hudOn: this.hud });
+    a.showLit = out.lit; a.showZones = out.screenZones ?? out.zones; a.showMarks = out.marks;
     a.showLeds = frame.map((l) => ({ ...l, x: this.ledAt.get(l.pos)?.x, y: this.ledAt.get(l.pos)?.y })).filter((l) => l.x != null);
     a._pushLeds(frame); // latest wins: a slow link never queues frames, identical frames are not resent
+    this._logStats(now, frame.length, bodyNow);
     if (now - this.uiAt >= UI_INTERVAL_MS || g.over) {
       this.uiAt = now;
       const st = g.state(now);

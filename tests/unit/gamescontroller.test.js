@@ -114,7 +114,7 @@ test('a running game shows the hands and feet on the wall at all times, above ta
 
 test('hand beats foot on the same hold; the frame stays within the LED cap', () => {
   const { app, frames } = makeApp();
-  app.games.start('dodge');
+  app.games.start('chaser');
   const t = performance.now();
   app.game.start(t);
   const h = [...app.games.byId.values()][100];
@@ -130,7 +130,7 @@ test('records are kept per game and difficulty, only a better score replaces the
   app.games.load();
   assert.deepEqual(app.s.game.best, { 'coins:medium': 12, 'dodge:medium': 40 });
   app.games.setOpts({ difficulty: 'hard', hud: false });
-  assert.deepEqual(app.s.game.opts, { difficulty: 'hard', hud: false, sound: true, volume: 0.7 });
+  assert.deepEqual(app.s.game.opts, { difficulty: 'hard', hud: false, limbs: true, sound: true, volume: 0.7 });
   app.games.setOpts({ difficulty: 'nonsense' });
   assert.equal(app.s.game.opts.difficulty, 'hard', 'unknown difficulty is ignored');
   app.games.start('coins');

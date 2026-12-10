@@ -148,7 +148,7 @@ const inMark = (l, m) => (l.x - m.x) ** 2 + (l.y - m.y) ** 2 <= m.r * m.r;
 /**
  * One frame.
  * @param {object|null} layout from buildLayout (null: no LED map, only the target LEDs below)
- * @param {{flashLeds?, limbLeds?, holdLeds?: {pos:number, color:{r,g,b}}[], marks?: {x,y,r,color}[], zones?: {x0,y0,x1,y1,color}[],
+ * @param {{flashLeds?, gameLeds?, limbLeds?, holdLeds?: {pos:number, color:{r,g,b}}[], marks?: {x,y,r,color}[], zones?: {x0,y0,x1,y1,color}[],
  *          body?: {leds: Iterable<number>, color, overlapColor}, hud?: {top?,left?,bottom?}, fx?: object}} parts
  *   zones with soft:true are announcements (a row about to fall): drawn after the body, never counted as touching.
  *   Priority, highest first: fx (replaces everything), flashLeds (a hit / a collected coin, short), limbLeds (the holds hands and
@@ -182,6 +182,7 @@ export function composeWall(layout, parts, { hudOn = true, cap = MAX_GAME_LEDS }
   const onStrip = (pos) => useHud && layout.hudPos.has(pos);
   if (parts.status && layout) put(statusPos(layout), parts.status); // a problem with the phone (battery, heat): one LED in the top-right corner
   for (const t of parts.flashLeds || []) put(t.pos, t.color);
+  for (const t of parts.gameLeds || []) put(t.pos, t.color);  // LEDs a game draws itself (Dodge: blocks, countdown)
   for (const t of parts.limbLeds || []) if (!onStrip(t.pos)) put(t.pos, t.color); // a hand on a strip's hold must not look like part of the display
   for (const t of parts.holdLeds || []) put(t.pos, t.color);
   const zoneAt = new Map(), softAt = new Map();               // LED pos -> colour of the first zone it lies in (hard: obstacles; soft: announcements)
