@@ -14,6 +14,7 @@ import { analyzeWall, segmentHolds, filterHolds, fitHoldAt } from '../cv/holds.j
 import { scanLayout, spotImage, brightestSpot } from '../cv/calibrate.js';
 import { holdRegions, regionMeans, decodeHolds, orphanSpots, estimateShift, pathCheck, planProbes, evaluateProbe, confirmPlan, evaluateConfirm, DEFAULT_RING_CM } from '../cv/ledmap.js';
 import { AuroraBoard, BleTransport, SAFE_LINK, normalizeLink } from '../board/aurora.js';
+import { setNickname, boardLabel, identifyPositions, resolveNickname, moveNickname, forgetNickname, listNicknames } from '../board/nicknames.js';
 import { runLinkTest, runSpeedTest, pickTestHolds, MIN_TEST_LEDS } from '../board/linktest.js';
 import { PoseEngine, SKELETON, pickClimber, limbPoints, limbQuality, SideGuard, VARIANTS } from '../pose/pose.js';
 import { Bus, WebSocketSink, SerialSink, KilterSink, SessionRecorder, download, downloadBlob } from '../outputs/sinks.js';
@@ -47,7 +48,7 @@ export const store = createStore({
   cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', lens: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
   holds: [], tool: 'select', selected: null, numbering: 'rows', numberStart: 1, canUndo: false, canRedo: false,
   detect: { sensitivity: 0.5, contrast: 0.25, minDia: 0, maxDia: 30, showUncertain: false, effMin: 0, busy: false, hasAnalysis: false, message: '' },
-  board: { state: 'idle', name: '', ledCount: 1024, leds: [], rejected: 0, testing: null, scan: { running: false, progress: 0, message: '', result: null, verify: null }, align: { running: false, message: '' }, link: null, linkTest: { running: false, progress: 0, message: '', result: null }, speed: { running: false, message: '', result: null } },
+  board: { state: 'idle', name: '', id: null, nick: '', choices: [], saved: [], identifying: false, ledCount: 1024, leds: [], rejected: 0, testing: null, scan: { running: false, progress: 0, message: '', result: null, verify: null }, align: { running: false, message: '' }, link: null, linkTest: { running: false, progress: 0, message: '', result: null }, speed: { running: false, message: '', result: null } },
   live: { footUp: 0, handUp: 0, parallax: 0, contact: sanitizeContact({}), timing: null, running: false, loading: false, variant: 'auto', activeVariant: '', delegate: '', fps: 0, latency: 0, person: false, contacts: { LH: null, RH: null, LF: null, RF: null }, tolCm: 2.5, facing: 'wall', swapLR: false, lightBoard: false, screen: 'camera', error: '' },
   outputs: { ws: { url: 'ws://localhost:8765', state: 'off', detail: '' }, serial: { state: 'off', detail: '' } },
   session: { recording: false, events: 0, duration: 0, replayT: null, playing: false, summary: null },
@@ -635,8 +636,9 @@ class App {
   // ---------- board ----------
   _wireBoard() {
     this.board.addEventListener('status', (e) => {
-      this.log('board', { state: e.detail.state, name: e.detail.name, detail: e.detail.detail });
-      this.set({ board: { ...this.s.board, state: e.detail.state, name: e.detail.name } });
+      const { nick, choices } = resolveNickname(e.detail.id, e.detail.name);
+      this.log('board', { state: e.detail.state, name: e.detail.name, nick: nick || null, choices: choices.length || undefined, detail: e.detail.detail });
+      this.set({ board: { ...this.s.board, state: e.detail.state, name: e.detail.name, id: e.detail.id ?? null, nick, choices } });
       if (e.detail.state === 'connected') this._applyStoredLink();
       if (e.detail.state === 'disconnected' && this.tracking && !this._reconnecting && !this._manualDisc) this._autoReconnect();
       if (e.detail.state === 'disconnected' && this.game && !this._manualDisc) this.sound.play('alarm'); // the wall went dark: only the phone can say so
@@ -645,23 +647,89 @@ class App {
     this.kilterSink.enabled = this.s.live.lightBoard;
     this.board.setKnownPositions(this.s.board.leds.map((l) => l.pos));
   }
-  async connectBoard() {
+  /** Connect; with `device` (from getDevices) without Chrome's picker. */
+  async connectBoard(device = null) {
     this._manualDisc = false;
     if (!this.board || this.s.demo) { this.board = new AuroraBoard(new BleTransport()); this._wireBoard(); }
-    try { await this.board.connect(); this.toast(`Connected to ${this.board.t.name}`, 'ok'); }
+    try { await this.board.connect(device); this.toast(`Connected to ${this._boardLabel()}`, 'ok'); return true; }
     catch (e) {
       const msg = e?.message || String(e);
       if (e?.name === 'NotFoundError' && /cancel/i.test(msg)) return; // the user closed the picker
       // Chrome also reports "picker not shown" (adapter off, permission blocked) as NotFoundError: say so instead of failing silently
       const hint = /adapter/i.test(msg) ? 'The computer reports no usable Bluetooth: switch Bluetooth on (and flight mode off) in Windows, then restart Chrome. Test at chrome://bluetooth-internals.' : 'Check that Bluetooth is not blocked for this site (lock icon in the address bar, Site settings).';
       this.toast(e?.name === 'NotFoundError' ? `${msg} ${hint}` : msg, 'error');
+      return false;
     }
+  }
+  /** Saved boards (own names) for the quick list; `direct` = Chrome can connect them without its picker. */
+  refreshSavedBoards() { this.set({ board: { ...this.s.board, saved: listNicknames(), direct: BleTransport.canSkipPicker() } }); }
+  /**
+   * Connect a saved board by tapping its name. Without the picker when Chrome offers getDevices() and still has the
+   * permission; otherwise Chrome's picker opens (the advertised name to look for is shown) and the result is checked.
+   */
+  async connectSaved(id) {
+    const want = this.s.board.saved.find((b) => b.id === id);
+    if (!want) return;
+    if (this.board?.connected) {
+      if (this.board.t.id === id) { this.toast(`${want.nick} is already connected.`); return; }
+      await this.disconnectBoard();
+    }
+    this.log('board', { connectSaved: want.nick, direct: BleTransport.canSkipPicker() });
+    if (BleTransport.canSkipPicker()) {
+      let dev = null;
+      try { dev = (await BleTransport.knownDevices()).find((d) => d.id === id) || null; } catch { /* fall back to the picker */ }
+      if (dev) {
+        if (!(await this.connectBoard(dev))) this.toast(`Could not reach ${want.nick}. Is it switched on and in range, and is no one else connected to it?`, 'error');
+        return;
+      }
+      this.toast(`Chrome no longer remembers ${want.nick}. Pick "${want.name}" in the list once.`);
+    } else this.toast(`Pick "${want.name}" in the list.`);
+    if (!(await this.connectBoard())) return;
+    const got = this.board.t.id;
+    if (got !== id && this.s.board.nick && this.s.board.nick !== want.nick) this.toast(`That is ${this.s.board.nick}, not ${want.nick}.`, 'error');
+  }
+  /** "This is board X": the connected board (unknown id) takes over the saved name of X. */
+  claimBoard(fromId) {
+    const id = this.board?.t?.id;
+    if (!id) return;
+    const nick = moveNickname(fromId, id);
+    try { const old = localStorage.getItem(`bv.link:id:${fromId}`); if (old && !localStorage.getItem(`bv.link:id:${id}`)) localStorage.setItem(`bv.link:id:${id}`, old); localStorage.removeItem(`bv.link:id:${fromId}`); } catch { /* ignore */ }
+    this.set({ board: { ...this.s.board, nick, choices: [] } });
+    this._applyStoredLink(); this.refreshSavedBoards();
+    this.log('board', { claimed: nick });
+  }
+  forgetSavedBoard(id) {
+    forgetNickname(id);
+    try { localStorage.removeItem(`bv.link:id:${id}`); } catch { /* ignore */ }
+    if (this.board?.t?.id === id) this.set({ board: { ...this.s.board, nick: '' } });
+    this.refreshSavedBoards();
   }
   async disconnectBoard() { this._manualDisc = true; try { await this.board?.disconnect(); } catch (e) { this.toast(e.message, 'error'); } }
   async _autoReconnect() {
     this._reconnecting = true;
     for (let i = 0; i < 6 && this.s.live.running; i++) { await sleep(1500 * (i + 1)); try { await this.board.reconnect(); this._reconnecting = false; this.toast('Board reconnected.', 'ok'); return; } catch { /* retry */ } }
     this._reconnecting = false; this.toast('Board connection lost. Reconnect it in the Board step.', 'error');
+  }
+  _boardLabel() { return boardLabel(this.s.board.nick, this.board?.t?.name); }
+  /** Own name for the connected board, remembered per device id (empty = forget it). */
+  renameBoard(nick) {
+    const id = this.board?.t?.id;
+    if (!id) { this.toast('Connect the board first.', 'error'); return; }
+    const clean = setNickname(id, nick, this.board.t.name);
+    this.set({ board: { ...this.s.board, nick: clean, choices: clean ? [] : this.s.board.choices } });
+    this.refreshSavedBoards();
+    this.log('board', { nick: clean || null });
+  }
+  /** Blink the connected board (corners when LEDs are mapped, otherwise spread over the wall) to see which one it is. */
+  async identifyBoard() {
+    if (!this.board?.connected) { this.toast('Connect the board first.', 'error'); return; }
+    if (this.s.board.identifying) return;
+    const pos = identifyPositions(this.s.board.leds, this.s.board.ledCount);
+    this.set({ board: { ...this.s.board, identifying: true } });
+    this.log('board', { identify: pos.length });
+    try { await this.board.identify(pos); }
+    catch (e) { this.toast(`Board: ${e.message}`, 'error'); }
+    finally { this.set({ board: { ...this.s.board, identifying: false } }); }
   }
   setLedCount(n) { this.set({ board: { ...this.s.board, ledCount: Math.max(16, Math.min(4096, n | 0)) } }); this.saveSoon(); }
 
@@ -685,17 +753,19 @@ class App {
   measureWallSpeed() { return this._exclusive(() => this._measureWallSpeed()); }
 
   // ---------- Bluetooth link (one-time test per board, settings kept per board name) ----------
-  _linkKey() { return `bv.link:${this.board?.t?.name || 'Board'}`; }
+  // Keyed by device id: two controllers can advertise the same name. Older results (by name) are still read once.
+  _linkKey() { const id = this.board?.t?.id; return id ? `bv.link:id:${id}` : this._linkNameKey(); }
+  _linkNameKey() { return `bv.link:${this.board?.t?.name || 'Board'}`; }
   _applyStoredLink() {
     let link = null;
-    try { link = JSON.parse(localStorage.getItem(this._linkKey()) || 'null'); } catch { /* ignore */ }
+    try { link = JSON.parse(localStorage.getItem(this._linkKey()) || localStorage.getItem(this._linkNameKey()) || 'null'); } catch { /* ignore */ }
     this.board.configure(link ? normalizeLink(link) : SAFE_LINK);
     if (this.s.demo) this.board.delay = 0;
     this.set({ board: { ...this.s.board, link } });
     this.log('board', { link: link ? normalizeLink(link) : 'safe (not tested)' });
   }
   resetBoardLink() {
-    try { localStorage.removeItem(this._linkKey()); } catch { /* ignore */ }
+    try { localStorage.removeItem(this._linkKey()); localStorage.removeItem(this._linkNameKey()); } catch { /* ignore */ }
     this.board?.configure(SAFE_LINK);
     this.set({ board: { ...this.s.board, link: null, linkTest: { running: false, progress: 0, message: '', result: null } } });
     this.toast('Back to the safe Bluetooth settings.', 'ok');
@@ -729,7 +799,7 @@ class App {
         progress: (message, progress) => lt({ running: true, message, progress }),
         cancelled: () => this._abortLink,
       });
-      const link = { ...normalizeLink(result), msPerFrame: result.msPerFrame, testedAt: new Date().toISOString(), board: this.board.t.name };
+      const link = { ...normalizeLink(result), msPerFrame: result.msPerFrame, testedAt: new Date().toISOString(), board: this.board.t.name, nick: this.s.board.nick || undefined };
       try { localStorage.setItem(this._linkKey(), JSON.stringify(link)); } catch { /* private mode: still used for this session */ }
       if (this.s.demo) this.board.delay = 0;
       this.set({ board: { ...this.s.board, link } });
@@ -1299,7 +1369,7 @@ class App {
         areaPx: { min: q(0), p25: q(0.25), median: q(0.5), p75: q(0.75), max: q(1) }, deletedCandidates: this.deleted.size,
       },
       board: {
-        state: s.board.state, name: s.board.name, transport: t?.constructor?.name ?? null, ledRange: s.board.ledCount, ledsMapped: s.board.leds.length,
+        state: s.board.state, name: s.board.name, nick: s.board.nick || null, transport: t?.constructor?.name ?? null, ledRange: s.board.ledCount, ledsMapped: s.board.leds.length,
         confidenceHistogram: { '0-0.2': confBins[0], '0.2-0.4': confBins[1], '0.4-0.6': confBins[2], '0.6-0.8': confBins[3], '0.8-1': confBins[4] },
         lastScan: s.board.scan.result, bleChunkDelayMs: this.board?.delay ?? null, bleWithoutResponse: t?.fast !== false, lastLedUpdateMs: this.board?.lastMs ?? null,
         link: this.board?.link ?? null, linkStored: s.board.link, linkTest: s.board.linkTest.result, speed: s.board.speed.result, bleStats: this.board?.stats ?? null,

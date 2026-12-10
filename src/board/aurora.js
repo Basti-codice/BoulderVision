@@ -98,16 +98,34 @@ export class BleTransport {
   static supported() { return typeof navigator !== 'undefined' && !!navigator.bluetooth; }
   get connected() { return !!(this.device && this.device.gatt.connected && this.rx); }
   get name() { return this.device?.name || 'Board'; }
+  /** Chrome's id for this device on this site: stable across visits, unlike the name unique per controller. */
+  get id() { return this.device?.id || null; }
   async request() {
     if (!BleTransport.supported()) throw new Error('Web Bluetooth is not available (use Chrome or Edge over HTTPS/localhost).');
     // One picker for every known way a board shows up (filters are OR-ed). A second request after a failed first one
     // would run without the user gesture Chrome requires.
-    this.device = await navigator.bluetooth.requestDevice({ filters: [{ services: [ADVERTISED] }, { namePrefix: 'Kilter' }, { namePrefix: 'Aurora' }], optionalServices: [UART_SERVICE] });
-    if (this._h) this.device.removeEventListener('gattserverdisconnected', this._h);
+    this.use(await navigator.bluetooth.requestDevice({ filters: [{ services: [ADVERTISED] }, { namePrefix: 'Kilter' }, { namePrefix: 'Aurora' }], optionalServices: [UART_SERVICE] }));
+  }
+  /** Take a device without the picker (one from getDevices()). */
+  use(device) {
+    if (this.device && this._h) this.device.removeEventListener('gattserverdisconnected', this._h);
+    this.device = device;
     this._h = () => { this.rx = null; this.onDisconnect(); };
     this.device.addEventListener('gattserverdisconnected', this._h);
   }
-  async open() {
+  /**
+   * getDevices() lists the boards this site was allowed before, so a saved board connects without Chrome's picker.
+   * Chrome only offers it with chrome://flags/#enable-web-bluetooth-new-permissions-backend (also on Android).
+   */
+  static canSkipPicker() { return BleTransport.supported() && typeof navigator.bluetooth.getDevices === 'function'; }
+  static async knownDevices() { return BleTransport.canSkipPicker() ? navigator.bluetooth.getDevices() : []; }
+  async open(timeoutMs = 12000) {
+    // An out-of-range board can make gatt.connect() hang for a long time: give up with a clear message instead.
+    let timer;
+    const timeout = new Promise((_, rej) => { timer = setTimeout(() => { try { this.device.gatt.disconnect(); } catch { /* ignore */ } rej(new Error('The board did not answer. Is it switched on, in range and not connected to another phone?')); }, timeoutMs); });
+    try { await Promise.race([this._open(), timeout]); } finally { clearTimeout(timer); }
+  }
+  async _open() {
     const server = await this.device.gatt.connect();
     const service = await server.getPrimaryService(UART_SERVICE);
     this.rx = await service.getCharacteristic(UART_RX);
@@ -124,7 +142,7 @@ export class BleTransport {
 
 /** In-memory board for the demo mode and tests. `onFrame` receives decoded frames. */
 export class MockTransport {
-  constructor(onBytes = () => {}) { this.onBytes = onBytes; this.connected = false; this.name = 'Demo board'; this.onDisconnect = () => {}; this.buf = []; }
+  constructor(onBytes = () => {}) { this.onBytes = onBytes; this.connected = false; this.name = 'Demo board'; this.id = 'demo'; this.onDisconnect = () => {}; this.buf = []; }
   async request() {}
   async open() { this.connected = true; }
   async write(chunk) {
@@ -160,13 +178,14 @@ export class AuroraBoard extends EventTarget {
   get baseDelay() { return this.t instanceof MockTransport ? 0 : this.link.delay; }
   /** Use these link settings from now on (see SAFE_LINK). */
   configure(link) { this.link = normalizeLink(link); this.delay = this.baseDelay; this.stale = true; }
-  _status(s, detail) { this.state = s; this.dispatchEvent(new CustomEvent('status', { detail: { state: s, name: this.t.name, detail } })); }
+  _status(s, detail) { this.state = s; this.dispatchEvent(new CustomEvent('status', { detail: { state: s, name: this.t.name, id: this.t.id ?? null, detail } })); }
   get connected() { return this.t.connected; }
   setKnownPositions(list) { this.known = new Set(list); }
 
-  async connect() {
+  /** Connect; with `device` (from getDevices) without the picker. */
+  async connect(device = null) {
     this._status('connecting');
-    try { await this.t.request(); await this.t.open(); this.lit = new Map(); this.delay = this.baseDelay; this.stale = false; this._status('connected'); }
+    try { if (device) this.t.use(device); else await this.t.request(); await this.t.open(); this.lit = new Map(); this.delay = this.baseDelay; this.stale = false; this._status('connected'); }
     catch (e) { this._status(this.t.device ? 'disconnected' : 'idle', e.message); throw e; }
   }
   /** Re-open the already selected device (no picker). */
@@ -235,6 +254,26 @@ export class AuroraBoard extends EventTarget {
       this.stale = true;
       for (const l of leds) if (l.color) this.lit.set(l.pos, l.color);
       await this._write(buildRaw(leds));
+    });
+  }
+
+  /**
+   * Blink these positions so a person can see which wall this is. Alternates two colours, switches them off again
+   * and then restores what the app showed before. Black entries are used for "off", so it works in every link mode.
+   */
+  identify(positions, { flashes = 3, onMs = 350, offMs = 250, colors = [encodeColor(0, 255, 255), encodeColor(255, 0, 255)] } = {}) {
+    return this._enqueue(async () => {
+      const off = positions.map((pos) => ({ pos, color: 0 }));
+      try {
+        for (let i = 0; i < flashes; i++) {
+          await this._write(buildRaw(positions.map((pos) => ({ pos, color: colors[i % colors.length] }))));
+          await sleep(onMs);
+          await this._write(buildRaw(off));
+          if (i < flashes - 1) await sleep(offMs);
+        }
+        if (this.lit.size) await this._write(buildRaw([...this.lit].sort((a, b) => a[0] - b[0]).map(([pos, color]) => ({ pos, color }))));
+        this.stale = false;
+      } catch (e) { this.stale = true; throw e; } // board state unknown: next update is sent in full
     });
   }
 

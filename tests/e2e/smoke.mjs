@@ -167,6 +167,37 @@ await shot('05-board');
 const lit = await page.evaluate(async () => { const a = window.__bv, h = a.holds.find((x) => x.led != null && !x.ghost); await a.testHold(h.id); const on = [...a.world.lit.keys()]; await a.lightsOff(); return { led: h.led, on, off: [...a.world.lit.keys()] }; });
 check('click-to-light', lit.on.length === 1 && lit.on[0] === lit.led && lit.off.length === 0, JSON.stringify(lit));
 
+// own board name (kept per device id) and the Identify blink
+await page.fill('input[placeholder="e.g. Kilter left"]', 'Kilter links');
+await page.keyboard.press('Enter');
+await page.waitForFunction(() => window.__bv.s.board.nick === 'Kilter links', null, { timeout: 3000 }).catch(() => {});
+const nick = await page.evaluate(() => ({ nick: window.__bv.s.board.nick, stored: JSON.parse(localStorage.getItem('bv.boardNames') || '{}').demo?.nick, chip: document.querySelector('.chips')?.textContent || '', card: document.querySelector('.step-body .card')?.textContent || '' }));
+check('board name stored per device id and shown', nick.nick === 'Kilter links' && nick.stored === 'Kilter links' && nick.chip.includes('Kilter links') && nick.card.includes('Kilter links (Demo board)'), JSON.stringify(nick));
+const ident = await page.evaluate(async () => {
+  const a = window.__bv, seen = new Set(); let max = 0;
+  const t = setInterval(() => { max = Math.max(max, a.world.lit.size); for (const p of a.world.lit.keys()) seen.add(p); }, 20);
+  const run = a.identifyBoard(); await new Promise((r) => setTimeout(r, 50)); const busy = a.s.board.identifying; await run; clearInterval(t);
+  return { busy, max, n: seen.size, after: a.world.lit.size, done: !a.s.board.identifying };
+});
+check('identify blinks the corners and leaves the wall dark', ident.busy && ident.done && ident.max === 12 && ident.after === 0, JSON.stringify(ident));
+await shot('05b-board-name');
+// saved list + "Chrome gave this board a new id": the person picks which saved board it is
+const claim = await page.evaluate(async () => {
+  const a = window.__bv, all = JSON.parse(localStorage.getItem('bv.boardNames'));
+  all.old2 = { nick: 'Kilter rechts', name: 'Demo board' };
+  all.old1 = all.demo; delete all.demo;
+  localStorage.setItem('bv.boardNames', JSON.stringify(all));
+  a.refreshSavedBoards();
+  await a.board.reconnect();
+  await new Promise((r) => setTimeout(r, 100));
+  const before = { nick: a.s.board.nick, choices: a.s.board.choices.map((c) => c.nick), list: document.querySelectorAll('.saved-boards .menu-item').length, note: !!document.querySelector('.board-id .note.warn') };
+  a.claimBoard('old1');
+  await new Promise((r) => setTimeout(r, 100));
+  return { before, nick: a.s.board.nick, choices: a.s.board.choices.length, saved: a.s.board.saved.map((b) => b.id + ':' + b.nick), on: document.querySelector('.saved-boards .menu-item.on')?.textContent || '' };
+});
+check('new id: saved boards offered, claim restores the name', claim.before.nick === '' && claim.before.choices.join() === 'Kilter links,Kilter rechts' && claim.before.list === 2 && claim.before.note && claim.nick === 'Kilter links' && claim.choices === 0 && claim.saved.join() === 'demo:Kilter links,old2:Kilter rechts' && claim.on.includes('connected'), JSON.stringify(claim));
+await shot('05c-saved-boards');
+
 // check the detection on the wall: detected holds green, LEDs without a hold red, band by band, then dark
 const ws = await page.evaluate(async () => {
   const a = window.__bv, run = a.showHoldsOnWall();
@@ -182,7 +213,7 @@ check('check on the wall: first band lit, at most 60 LEDs, dark after stop', ws.
 await page.click('button.btn:has-text("Test the link")');
 await page.waitForFunction(() => window.__bv.s.board.linkTest.running, null, { timeout: 5000 }).catch(() => {});
 await page.waitForFunction(() => !window.__bv.s.board.linkTest.running, null, { timeout: 120000 });
-const link = await page.evaluate(() => ({ stored: window.__bv.s.board.link, res: window.__bv.s.board.linkTest.result, msg: window.__bv.s.board.linkTest.message, board: window.__bv.board.link, lit: window.__bv.world.lit.size, saved: localStorage.getItem('bv.link:Demo board') }));
+const link = await page.evaluate(() => ({ stored: window.__bv.s.board.link, res: window.__bv.s.board.linkTest.result, msg: window.__bv.s.board.linkTest.message, board: window.__bv.board.link, lit: window.__bv.world.lit.size, saved: localStorage.getItem('bv.link:id:demo') }));
 console.log('   link', JSON.stringify({ ...link.res, steps: link.res?.steps?.length }), link.msg);
 check('link test: demo board replaces frames, big packets, no pause', link.res?.mode === 'replace' && link.res.chunk >= 120 && link.res.delay === 0 && link.res.visible >= 40, JSON.stringify(link.board));
 check('link test: settings in use, stored per board, wall dark', link.board.mode === 'replace' && JSON.parse(link.saved || 'null')?.mode === 'replace' && link.lit === 0);
