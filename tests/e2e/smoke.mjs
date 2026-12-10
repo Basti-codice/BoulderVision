@@ -163,6 +163,22 @@ check('LED scan: verification clean', scan.verify[1] <= 1);
 check('LEDs bound to holds', scan.matchedHolds >= scan.truth - scan.empty - 6);
 await shot('05-board');
 
+// incremental pass: forget 40 LEDs, "Scan missing holds" finds them again and never lights the kept ones
+const inc = await page.evaluate(async () => {
+  const a = window.__bv, all = a.s.board.leds, drop = new Set(all.filter((_, i) => i % 7 === 3).slice(0, 40).map((l) => l.pos));
+  a.set({ board: { ...a.s.board, leds: all.filter((l) => !drop.has(l.pos)) } }); a._rebind();
+  const keptPos = new Set(a.s.board.leds.map((l) => l.pos)); let litKept = 0, maxLit = 0;
+  const timer = setInterval(() => { for (const p of a.world.lit.keys()) if (keptPos.has(p)) litKept++; maxLit = Math.max(maxLit, a.world.lit.size); }, 20);
+  window.__incTimer = timer; window.__inc = () => ({ litKept, maxLit, dropped: drop.size, before: all.length, kept: keptPos.size });
+  return true;
+});
+await page.click('button.btn:has-text("Scan missing holds")');
+await page.waitForFunction(() => !window.__bv.s.board.scan.running && window.__bv.s.board.scan.result, null, { timeout: 120000 });
+const incR = await page.evaluate(() => { clearInterval(window.__incTimer); const a = window.__bv, r = a.s.board.scan.result; return { ...window.__inc(), after: a.s.board.leds.length, mode: r.mode, added: r.added }; });
+console.log('   incremental', JSON.stringify(incR));
+check('incremental scan: keeps old LEDs, finds the missing ones', inc && incR.mode === 'missing' && incR.after >= incR.before - 2 && incR.added >= incR.dropped - 2, JSON.stringify(incR));
+check('incremental scan: kept LEDs stay dark', incR.litKept === 0, JSON.stringify(incR));
+
 // click-to-light test
 const lit = await page.evaluate(async () => { const a = window.__bv, h = a.holds.find((x) => x.led != null && !x.ghost); await a.testHold(h.id); const on = [...a.world.lit.keys()]; await a.lightsOff(); return { led: h.led, on, off: [...a.world.lit.keys()] }; });
 check('click-to-light', lit.on.length === 1 && lit.on[0] === lit.led && lit.off.length === 0, JSON.stringify(lit));

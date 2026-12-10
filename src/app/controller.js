@@ -12,7 +12,7 @@ import { ContactTracker, LIMBS } from '../core/contact.js';
 import { numberHolds } from '../core/numbering.js';
 import { analyzeWall, segmentHolds, filterHolds, fitHoldAt } from '../cv/holds.js';
 import { scanLayout, spotImage, brightestSpot } from '../cv/calibrate.js';
-import { holdRegions, regionMeans, decodeHolds, orphanSpots, estimateShift, pathCheck, planProbes, evaluateProbe, confirmPlan, evaluateConfirm, DEFAULT_RING_CM } from '../cv/ledmap.js';
+import { holdRegions, regionMeans, decodeHolds, orphanSpots, estimateShift, pathCheck, planProbes, evaluateProbe, confirmPlan, evaluateConfirm, restrictLayout, ledSignal, noiseFloorOf, DEFAULT_RING_CM, DEFAULT_INNER_CM } from '../cv/ledmap.js';
 import { AuroraBoard, BleTransport, SAFE_LINK, normalizeLink } from '../board/aurora.js';
 import { setNickname, boardLabel, identifyPositions, resolveNickname, moveNickname, forgetNickname, listNicknames } from '../board/nicknames.js';
 import { runLinkTest, runSpeedTest, pickTestHolds, MIN_TEST_LEDS } from '../board/linktest.js';
@@ -167,6 +167,16 @@ class App {
     this.set({ corners: c });
     if (moved && this.analysis) this._invalidateAnalysis(); // the rectification changed: the old analysis no longer fits
     if (save) this.saveSoon();
+  }
+  /** Which corner the arrow pad moves (the one touched last). */
+  selectCorner(i) { if (this.s.ui.corner !== i) this.setUi({ corner: i }); }
+  /** Move the selected corner by (dx, dy) camera pixels: fine-tuning on a phone, where a finger covers the handle. */
+  nudgeCorner(dx, dy) {
+    const c = this.s.corners; if (!c) return;
+    const i = this.s.ui.corner ?? 0, n = c.map((p) => p.slice());
+    n[i] = [Math.max(0, Math.min(this.source.width, n[i][0] + dx)), Math.max(0, Math.min(this.source.height, n[i][1] + dy))];
+    this.setUi({ corner: i, nudgeAt: performance.now() });
+    this.setCorners(n);
   }
   setWall(patch) {
     const wall = { ...this.s.wall, ...patch };
@@ -733,12 +743,9 @@ class App {
   }
   setLedCount(n) { this.set({ board: { ...this.s.board, ledCount: Math.max(16, Math.min(4096, n | 0)) } }); this.saveSoon(); }
 
-  async _captureSignal(dark, n = 3) {
-    const f = await this.captureWall(n), N = f.width * f.height, sig = new Uint8Array(N), hist = new Uint32Array(256), d = new Int16Array(N);
-    for (let i = 0, p = 0; i < N; i++, p += 4) { const v = ((f.data[p] - dark.data[p]) + (f.data[p + 1] - dark.data[p + 1]) + (f.data[p + 2] - dark.data[p + 2])) / 3; d[i] = v; hist[Math.max(0, Math.min(255, (v | 0) + 128))]++; }
-    let acc = 0, med = 128; for (let k = 0; k < 256; k++) { acc += hist[k]; if (acc >= N / 2) { med = k - 128; break; } }
-    for (let i = 0; i < N; i++) sig[i] = Math.max(0, Math.min(255, d[i] - med));
-    return sig;
+  async _captureSignal(dark, n = 3, mode = 'luma') {
+    const f = await this.captureWall(n);
+    return ledSignal(f, dark, f.width, f.height, { mode, pxPerCm: this.wallDims.pxPerCm });
   }
 
   /** Only one board job (scan / auto-align) at a time; the camera lock taken for it is released afterwards. */
@@ -748,7 +755,8 @@ class App {
     const wasLocked = this.s.cam.locked;
     try { await fn(); } finally { this._busyBoard = false; if (!wasLocked && this.s.cam.locked) await this.lockCamera(false); }
   }
-  scanLeds() { return this._exclusive(() => this._scanLeds()); }
+  /** mode 'missing': keep every LED found so far and only look for the rest; 'fresh': start from scratch. */
+  scanLeds(mode = 'fresh') { return this._exclusive(() => this._scanLeds(mode)); }
   testBoardLink() { return this._exclusive(() => this._testBoardLink()); }
   measureWallSpeed() { return this._exclusive(() => this._measureWallSpeed()); }
 
@@ -880,26 +888,33 @@ class App {
   /**
    * Find which LED belongs to which hold. The light is a ring around the whole hold, so brightness is measured per hold
    * (cv/ledmap.js). Phases: sparse row/column patterns (never more than ~sqrt(N) LEDs on at once) -> decode per hold
-   * -> targeted probing of holds/positions that stayed open -> every mapped LED is confirmed individually.
+   * -> targeted probing of holds/positions that stayed open -> every new LED is confirmed individually.
+   * mode 'missing' keeps the LEDs found before (their holds act as anchors) and lights only the positions still unknown,
+   * so several short passes add up; 'fresh' forgets the old result first.
    */
-  async _scanLeds() {
+  async _scanLeds(mode = 'fresh') {
     const sc = (p) => this.set({ board: { ...this.s.board, scan: { ...this.s.board.scan, ...p } } });
     if (!this.board?.connected) { this.toast('Connect the board first.', 'error'); return; }
     if (!this.Himg2wall) { this.toast('Mark the wall corners first.', 'error'); return; }
     const holds = this.holds.filter((h) => !h.ghost);
     if (holds.length < 8) { this.toast('Detect the holds first (Holds step): the LED scan assigns LEDs to detected holds.', 'error'); return; }
+    const incremental = mode === 'missing' && this.s.board.leds.length > 0;
+    const keepLeds = incremental ? this.s.board.leds.slice() : [];
+    const knownPos = new Set(keepLeds.map((l) => l.pos));
+    const known = new Map();                                       // holdIndex -> pos of holds mapped before
+    if (incremental) holds.forEach((h, k) => { if (h.led != null && knownPos.has(h.led)) known.set(k, h.led); });
     this._abortScan = false;
-    const N = this.s.board.ledCount, layout = scanLayout(N), F = layout.frames.length, GREEN = { r: 0, g: 255, b: 0 };
+    const N = this.s.board.ledCount, layout = incremental ? restrictLayout(scanLayout(N), knownPos) : scanLayout(N), F = layout.frames.length, GREEN = { r: 0, g: 255, b: 0 };
     const { RW, RH, pxPerCm } = this.wallDims;
     let done = 0, total = F + 6;                                   // refined once the later phases are planned
     const step = async (msg) => { if (this._abortScan) throw new Error('Scan cancelled'); sc({ running: true, progress: Math.min(0.98, done / total), message: msg }); };
     const capture = async (positions) => {                         // light these LEDs, wait, take the signal
       await this.board.setLeds(positions.map((pos) => ({ pos, ...GREEN }))); await sleep(380);
-      return this._captureSignal(dark, 2);
+      return this._captureSignal(dark, 3, 'green');
     };
     let dark = null;
     sc({ running: true, progress: 0, message: 'Preparing…', result: null, verify: null });
-    this.log('scan', { start: true, range: N, patterns: F, holds: holds.length });
+    this.log('scan', { start: true, mode: incremental ? 'missing' : 'fresh', range: N, patterns: F, holds: holds.length, known: known.size, keptLeds: keepLeds.length });
     try {
       if (this.s.cam.kind === 'camera') await this.lockCamera(true);
       await step('Lights off, taking reference…');
@@ -907,38 +922,45 @@ class App {
       dark = await this.captureWall(4);
       done++;
 
-      // 1. sparse patterns
+      // 1. sparse patterns (incremental: only the positions still unknown; an empty frame needs no capture)
       const signals = [];
       for (let k = 0; k < F; k++) {
         const f = layout.frames[k];
         await step(`Pattern ${k + 1} of ${F} (${f.positions.length} LEDs on)…`);
-        signals.push(await capture(f.positions)); done++;
+        signals.push(f.positions.length ? await capture(f.positions) : new Uint8Array(RW * RH)); done++;
       }
       await this.board.allOff();
 
-      // 2. decode per hold (after correcting a camera shift since the holds were detected)
+      // 2. decode per hold (after correcting a camera shift since the holds were detected; an incremental pass lights
+      // too few LEDs for a reliable estimate and the holds were placed by the previous pass already)
       await step('Decoding…');
-      const shift = estimateShift(holds, spotImage(layout, signals), RW, RH, { pxPerCm });
+      const shift = incremental ? { dx: 0, dy: 0, gain: 1 } : estimateShift(holds, spotImage(layout, signals), RW, RH, { pxPerCm });
       if (shift.dx || shift.dy) {
         for (const h of this.holds) { h.poly = h.poly.map(([x, y]) => [x + shift.dx, y + shift.dy]); h.cx += shift.dx; h.cy += shift.dy; }
         this.log('scan', { shiftedHoldsPx: [shift.dx, shift.dy], gain: shift.gain });
       }
-      const labels = holdRegions(holds, RW, RH, Math.round(DEFAULT_RING_CM * pxPerCm));
+      const labels = holdRegions(holds, RW, RH, Math.round(DEFAULT_RING_CM * pxPerCm), { innerPx: Math.round(DEFAULT_INNER_CM * pxPerCm) });
       const means = (sig) => regionMeans(labels, holds.length, sig);
-      const dec = decodeHolds(signals.map(means), layout);
-      const assigned = new Map(), conf = new Map();                   // holdIndex -> pos / confidence
-      dec.holds.forEach((d, k) => { if (d.pos !== null) { assigned.set(k, d.pos); conf.set(k, d.conf); } });
-      const orphans = orphanSpots(labels, signals, layout, RW, RH, pxPerCm, { decoded: dec.holds });
-      for (const o of orphans) if (o.supersedes != null) { assigned.delete(o.supersedes); conf.delete(o.supersedes); } // that hold only caught a neighbour's glow
-      const suspects = pathCheck(assigned, holds);
-      for (const x of suspects) { assigned.delete(x.holdIndex); conf.delete(x.holdIndex); }   // implausible neighbours: re-tested below
-      const afterScan = assigned.size;
-      this.log('scan', { decoded: afterScan, ofHolds: holds.length, orphans: orphans.length, suspects: suspects.length, noiseFloor: +dec.noiseFloor.toFixed(1), reasons: dec.holds.reduce((m, d) => { for (const r of d.reasons || []) m[r] = (m[r] || 0) + 1; return m; }, {}) });
+      const patMeans = signals.map(means);
+      for (const m of patMeans) for (const k of known.keys()) m[k] = 0;    // their LEDs stay off: never decode them again
+      const open0 = holds.map((_, k) => k).filter((k) => !known.has(k)), vals = [];
+      for (const m of patMeans) for (const k of open0) vals.push(m[k]);
+      const dec = decodeHolds(patMeans, layout, { noiseFloor: noiseFloorOf(vals) });
+      const assigned = new Map(known), conf = new Map(), fresh = new Set();   // holdIndex -> pos / confidence; fresh = found in this pass
+      dec.holds.forEach((d, k) => { if (d.pos !== null && !known.has(k) && !knownPos.has(d.pos)) { assigned.set(k, d.pos); conf.set(k, d.conf); fresh.add(k); } });
+      const orphans = orphanSpots(labels, signals, layout, RW, RH, pxPerCm, { decoded: dec.holds }).filter((o) => !knownPos.has(o.pos));
+      const drop = (k) => { if (!fresh.has(k)) return; assigned.delete(k); conf.delete(k); fresh.delete(k); };
+      for (const o of orphans) if (o.supersedes != null) drop(o.supersedes);   // that hold only caught a neighbour's glow
+      const suspects = pathCheck(assigned, holds).filter((x) => fresh.has(x.holdIndex));
+      for (const x of suspects) drop(x.holdIndex);                              // implausible neighbours: re-tested below
+      const afterScan = fresh.size;
+      const onLevels = [...fresh].map((k) => dec.holds[k].top).sort((a, b) => a - b);
+      this.log('scan', { decoded: afterScan, ofOpenHolds: open0.length, orphans: orphans.length, suspects: suspects.length, noiseFloor: +dec.noiseFloor.toFixed(1), medianOn: onLevels.length ? Math.round(onLevels[onLevels.length >> 1]) : null, reasons: open0.reduce((m, k) => { for (const r of dec.holds[k].reasons || []) m[r] = (m[r] || 0) + 1; return m; }, {}) });
 
       // 3. targeted probing of holds without an LED and positions without a hold (up to two rounds)
       let probed = 0;
       for (let round = 0; round < 2; round++) {
-        const used = new Set([...assigned.values(), ...orphans.map((o) => o.pos)]);
+        const used = new Set([...assigned.values(), ...orphans.map((o) => o.pos), ...knownPos]);
         const missing = []; for (let p = 0; p < N; p++) if (!used.has(p)) missing.push(p);
         const open = holds.map((_, k) => k).filter((k) => !assigned.has(k));
         const planned = planProbes(assigned, open, missing, holds, { pxPerCm });
@@ -952,7 +974,7 @@ class App {
           const sig = await capture(probes[i].leds); done++;
           for (const r of evaluateProbe(means(sig), probes[i])) {
             if (r.holdIndex === null || assigned.has(r.holdIndex) || [...assigned.values()].includes(r.pos)) continue;
-            assigned.set(r.holdIndex, r.pos); conf.set(r.holdIndex, r.conf); gained++;
+            assigned.set(r.holdIndex, r.pos); conf.set(r.holdIndex, r.conf); fresh.add(r.holdIndex); gained++;
           }
         }
         probed += gained;
@@ -960,8 +982,9 @@ class App {
       }
       await this.board.allOff();
 
-      // 4. confirm every mapped LED on its own (one hold on, all others off)
-      const plan = confirmPlan(assigned, holds, { pxPerCm });
+      // 4. confirm every NEW LED on its own (one hold on, all others off); kept LEDs were confirmed in their own pass
+      const toConfirm = new Map([...assigned].filter(([k]) => fresh.has(k)));
+      const plan = confirmPlan(toConfirm, holds, { pxPerCm });
       total = done + plan.length + 2;
       const cm = [];
       for (let i = 0; i < plan.length; i++) {
@@ -969,17 +992,19 @@ class App {
         cm.push(means(await capture(plan[i].leds))); done++;
       }
       await this.board.allOff();
-      const ver = evaluateConfirm(cm, plan, assigned, holds, { pxPerCm });
+      const ver = evaluateConfirm(cm, plan, toConfirm, holds, { pxPerCm });
       const failed = ver.holds.filter((x) => !x.ok);
-      for (const x of failed) { assigned.delete(x.holdIndex); conf.delete(x.holdIndex); }
+      for (const x of failed) drop(x.holdIndex);
 
-      // 5. result: one entry per LED at the centre of its hold (LEDs without a hold at their light spot)
-      const leds = [...assigned].map(([k, pos]) => ({ pos, x: holds[k].cx, y: holds[k].cy, conf: conf.get(k) ?? 0.5 }));
+      // 5. result: kept LEDs + one entry per new LED at the centre of its hold (LEDs without a hold at their light spot)
+      const leds = keepLeds.slice();
+      for (const k of fresh) leds.push({ pos: assigned.get(k), x: holds[k].cx, y: holds[k].cy, conf: conf.get(k) ?? 0.5 });
       for (const o of orphans) if (!leds.some((l) => l.pos === o.pos)) leds.push({ pos: o.pos, x: o.x, y: o.y, conf: o.conf });
       leds.sort((a, b) => a.pos - b.pos);
       if (leds.length < 4) throw new Error(`Only ${leds.length} LEDs found. Check that the whole board is in view, that nothing covers it, and that the LEDs light up when you click a hold in the light test.`);
       const maxPos = leds.reduce((m, l) => Math.max(m, l.pos), 0);
       const result = {
+        mode: incremental ? 'missing' : 'fresh', added: leds.length - keepLeds.length, kept: keepLeds.length,
         found: leds.length, matched: assigned.size, orphans: orphans.length, unassigned: holds.length - assigned.size,
         probed, fromPatterns: afterScan, unverified: failed.length, uncertain: leds.filter((l) => l.conf < 0.35).length,
         verifyOk: ver.ok, verifyBad: failed.length, maxPos, range: N, shiftPx: [shift.dx, shift.dy],

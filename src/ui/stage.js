@@ -196,14 +196,16 @@ export class Stage {
     ctx.beginPath(); P.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath();
     ctx.fillStyle = 'rgba(56,189,248,.07)'; ctx.fill(); ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.stroke();
     P.forEach(([x, y], i) => {
-      const sel = this.selCorner === i;
+      const sel = (s.ui.corner ?? this.selCorner) === i;
       ctx.beginPath(); ctx.arc(x, y, sel ? 10 : 8, 0, 7); ctx.fillStyle = sel ? '#ffb020' : '#0d1013'; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = sel ? '#fff' : '#38bdf8'; ctx.stroke();
       ctx.fillStyle = '#e8edf2'; ctx.font = '600 11px system-ui'; ctx.fillText(CORNER_NAMES[i], x + (i % 3 === 0 ? -26 : 14), y + (i < 2 ? -12 : 20));
     });
     ctx.restore();
-    // loupe while a corner is dragged or selected-and-hovered
-    if (this.drag?.type === 'corner') {
-      const [ix, iy] = c[this.drag.i], [sx, sy] = P[this.drag.i], R = 70, Z = 5;
+    // loupe while a corner is dragged or was just nudged with the arrow pad
+    const nudged = s.ui.corner != null && s.ui.nudgeAt && performance.now() - s.ui.nudgeAt < 1500;
+    if (this.drag?.type === 'corner' || nudged) {
+      const ci = this.drag?.type === 'corner' ? this.drag.i : s.ui.corner, Z = nudged && this.drag?.type !== 'corner' ? 8 : 5;
+      const [ix, iy] = c[ci], [sx, sy] = P[ci], R = 70;
       const lx = clamp(sx + (sx > this.w - 200 ? -R - 40 : R + 40), R + 6, this.w - R - 6), ly = clamp(sy - (sy < 160 ? -R - 40 : R + 40), R + 6, this.h - R - 6);
       ctx.save(); ctx.beginPath(); ctx.arc(lx, ly, R, 0, 7); ctx.clip(); ctx.imageSmoothingEnabled = false;
       ctx.drawImage(app.source.canvas, ix - R / Z, iy - R / Z, (2 * R) / Z, (2 * R) / Z, lx - R, ly - R, 2 * R, 2 * R);
@@ -332,9 +334,9 @@ export class Stage {
     const s = this.store.get(), app = this.app;
     if (e.key === ' ') { this.space = true; e.preventDefault(); }
     if (s.mode !== 'setup') return;
-    if (s.step === 'align' && this.selCorner != null && s.corners && e.key.startsWith('Arrow')) {
+    if (s.step === 'align' && (s.ui.corner ?? this.selCorner) != null && s.corners && e.key.startsWith('Arrow')) {
       e.preventDefault(); const d = e.shiftKey ? 5 : 1, dx = e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0, dy = e.key === 'ArrowUp' ? -d : e.key === 'ArrowDown' ? d : 0;
-      const c = s.corners.map((p) => p.slice()); c[this.selCorner][0] += dx; c[this.selCorner][1] += dy; app.setCorners(c); return;
+      app.nudgeCorner(dx, dy); return;
     }
     if (s.step !== 'holds') return;
     if ((e.key === 'Delete' || e.key === 'Backspace') && s.selected != null) { app.removeIds([s.selected]); e.preventDefault(); }
@@ -383,7 +385,7 @@ export class Stage {
     if (mode === 'raw' && s.step === 'align' && s.corners) {
       let best = -1, bd = 18;
       s.corners.forEach(([x, y], i) => { const [sx, sy] = this.toScreen(v, x, y), d = Math.hypot(sx - p.x, sy - p.y); if (d < bd) { bd = d; best = i; } });
-      if (best >= 0) { this.selCorner = best; this.drag = { type: 'corner', i: best }; return; }
+      if (best >= 0) { this.selCorner = best; app.selectCorner(best); this.drag = { type: 'corner', i: best }; return; }
       this.drag = { type: 'pan', last: p, mode }; return;
     }
     if (mode !== 'wall') return;
@@ -415,7 +417,7 @@ export class Stage {
       s.corners.forEach(([x, y], i) => { const [sx, sy] = this.toScreen(v, x, y), d = Math.hypot(sx - p.x, sy - p.y); if (d < bd) { bd = d; best = i; } });
       if (best < 0) { this.drag = { type: 'pan', last: p, mode }; return true; }
       // the finger covers the corner: the magnifier above it shows where it really is
-      this.selCorner = best; this.drag = { type: 'corner', i: best }; this.loupe = { p };
+      this.selCorner = best; app.selectCorner(best); this.drag = { type: 'corner', i: best }; this.loupe = { p };
       return true;
     }
     if (mode !== 'wall' || s.mode !== 'setup') return false;
