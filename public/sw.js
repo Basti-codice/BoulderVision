@@ -25,6 +25,8 @@ self.addEventListener('message', (e) => { if (e.data === 'skip-waiting') self.sk
 self.addEventListener('fetch', (e) => {
   const req = e.request, url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  // The version list must always come from the network: a stored copy would pin the app to the old version forever.
+  if (url.pathname.endsWith('/precache.json') || url.pathname.endsWith('/sw.js')) return;
   const page = req.mode === 'navigate';
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);

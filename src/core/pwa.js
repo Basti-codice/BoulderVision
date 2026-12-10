@@ -7,8 +7,10 @@ let waiting = null;
 export async function registerServiceWorker(onUpdate) {
   if (!('serviceWorker' in navigator) || !window.isSecureContext) return null;
   try {
-    const { version } = await (await fetch('precache.json', { cache: 'no-store' })).json();
+    // The query keeps an older service worker (which stored this file) from answering with its stale copy.
+    const { version } = await (await fetch(`precache.json?t=${Date.now()}`, { cache: 'no-store' })).json();
     const reg = await navigator.serviceWorker.register(`sw.js?v=${version}`, { scope: './' });
+    reg.update().catch(() => {}); // also re-check the installed worker's own script
     const check = (w) => { if (w && navigator.serviceWorker.controller) { waiting = w; onUpdate?.(); } };
     check(reg.waiting);
     reg.addEventListener('updatefound', () => { const w = reg.installing; w?.addEventListener('statechange', () => { if (w.state === 'installed') check(w); }); });
