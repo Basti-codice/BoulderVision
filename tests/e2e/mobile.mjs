@@ -133,6 +133,19 @@ if (off) {
 await ctx.setOffline(false);
 await shot('08-offline');
 
+// a new deployment must reach the phone: the version list is never answered from the store, so the Update button shows
+const DIST = process.env.DIST || './dist';
+const stored = await page.evaluate(async () => { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if (r.url.includes('precache.json')) return true; } return false; });
+check('version list is not stored by the service worker', !stored);
+if (fs.existsSync(`${DIST}/precache.json`)) {
+  const orig = fs.readFileSync(`${DIST}/precache.json`, 'utf8');
+  fs.writeFileSync(`${DIST}/precache.json`, JSON.stringify({ ...JSON.parse(orig), version: 'e2e-next' }));
+  try {
+    await page.reload(); await page.waitForFunction(() => window.__bv?.s.ready, null, { timeout: 15000 });
+    check('new deployment shows the Update button', await page.waitForFunction(() => window.__bv.s.update, null, { timeout: 60000 }).then(() => true, () => false));
+  } finally { fs.writeFileSync(`${DIST}/precache.json`, orig); }
+}
+
 console.log('\nconsole errors:', logs.length ? '\n' + logs.slice(0, 10).join('\n') : 'none');
 check('no page errors', !logs.some((l) => l.startsWith('PAGEERROR')));
 await browser.close();
