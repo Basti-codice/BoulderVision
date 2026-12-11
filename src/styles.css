@@ -202,3 +202,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .board-id .row { align-items: center; flex-wrap: nowrap; } .board-id .row > .btn { flex: none; } .board-id .hint { margin: 0; }
 .saved-boards { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .saved-boards .menu-item button:first-child { min-height: 44px; }
+
+/* corner fine-tuning: big touch targets in a cross */
+.nudge-wrap { display: flex; flex-direction: column; gap: 10px; }
+.nudge-corners { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.dpad { display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 52px); gap: 6px; justify-content: center; touch-action: none; user-select: none; -webkit-user-select: none; }
+.dpad .nudge { font-size: 22px; padding: 0; touch-action: none; }
+.dpad .up { grid-area: 1 / 2; } .dpad .left { grid-area: 2 / 1; } .dpad .right { grid-area: 2 / 3; } .dpad .down { grid-area: 3 / 2; }

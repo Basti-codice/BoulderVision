@@ -122,15 +122,38 @@ function CameraStep() {
   </div>`;
 }
 
+const CORNER_LABELS = ['Top left', 'Top right', 'Bottom right', 'Bottom left'];
+/** Arrow pad for the selected corner. Hold an arrow to repeat; after a second it moves 3 px per step. */
+function NudgePad({ corner }) {
+  const timer = useRef(null);
+  const stop = () => { clearTimeout(timer.current); timer.current = null; };
+  useEffect(() => stop, []);
+  const start = (dx, dy) => (e) => {
+    e.preventDefault(); stop();
+    const t0 = performance.now();
+    app.nudgeCorner(dx, dy);
+    const again = () => { const k = performance.now() - t0 > 1400 ? 3 : 1; app.nudgeCorner(dx * k, dy * k); timer.current = setTimeout(again, 70); };
+    timer.current = setTimeout(again, 420);
+  };
+  const arrow = (dx, dy, label, cls) => html`<button class=${`btn nudge ${cls}`} aria-label=${label} onPointerDown=${start(dx, dy)} onPointerUp=${stop} onPointerLeave=${stop} onPointerCancel=${stop} onContextMenu=${(e) => e.preventDefault()}>${label}</button>`;
+  return html`<div class="nudge-wrap">
+    <div class="nudge-corners">${CORNER_LABELS.map((l, i) => html`<${Btn} kind=${i === corner ? 'active' : ''} onClick=${() => app.selectCorner(i)}>${l}<//>`)}</div>
+    <div class="dpad">${arrow(0, -1, '↑', 'up')}${arrow(-1, 0, '←', 'left')}${arrow(1, 0, '→', 'right')}${arrow(0, 1, '↓', 'down')}</div>
+  </div>`;
+}
+
 function AlignStep() {
   const st = S((s) => s);
   const [w, setW] = useState(st.wall.wm), [h, setH] = useState(st.wall.hm);
   useEffect(() => { setW(st.wall.wm); setH(st.wall.hm); }, [st.wall.wm, st.wall.hm, st.profileId]);
   const canAuto = st.kilter && st.board.leds.length >= 8 && st.board.state === 'connected';
   return html`<div class="step-body">
-    <${Section} title="Mark the wall corners" hint="Drag the four handles onto the corners of the climbing surface. Zoom with the wheel. Hold the handle for a magnified loupe; arrow keys nudge the selected corner. The small preview shows the straightened wall: the grid lines should run exactly along rows and columns of holds.">
+    <${Section} title="Mark the wall corners" hint="Drag the four handles onto the corners of the climbing surface. Zoom with the wheel. Hold the handle for a magnified loupe; the arrow pad below (or the arrow keys) nudges the selected corner. The small preview shows the straightened wall: the grid lines should run exactly along rows and columns of holds.">
       <div class="row"><${Btn} onClick=${() => app.setCorners(app.defaultCorners())}>Reset corners<//><${Btn} kind=${st.ui.grid ? 'active' : ''} onClick=${() => app.setUi({ grid: !st.ui.grid })}>Grid<//></div>
     <//>
+    ${st.corners && html`<${Section} title="Fine-tune a corner" hint="Pick a corner (or touch its handle), then tap the arrows: one camera pixel per tap, hold to keep moving. A magnifier shows the corner while you nudge.">
+      <${NudgePad} corner=${st.ui.corner ?? 0} />
+    <//>`}
     <${Section} title="Wall size" hint="Real size of the climbing surface. Used to convert pixels to centimetres (hold size filters, contact tolerance).">
       <div class="row2">
         <label class="field"><span>Width (m)</span><input type="number" step="0.1" min="0.5" max="20" value=${w} onInput=${(e) => { setW(e.target.value); app.setWall({ wm: +e.target.value }); }} /></label>
@@ -273,6 +296,7 @@ function SavedBoards() {
 function BoardStep() {
   const st = S((s) => s);
   const b = st.board, sc = b.scan, connected = b.state === 'connected', res = sc.result;
+  const openHolds = st.holds.filter((h) => !h.ghost && h.led == null).length;
   return html`<div class="step-body">
     ${!BleTransport.supported() && !st.demo && html`<div class="note bad">Web Bluetooth is not available in this browser. Use Chrome or Edge.</div>`}
     <${Section} title="Connection">
@@ -285,12 +309,14 @@ function BoardStep() {
     <${Section} title="Find LED positions" hint="Every LED lights in a coded pattern while the camera watches. This assigns each hold its LED and takes about a minute. Keep the wall free of people.">
       <label class="field"><span>LED positions to test: 0 to ${b.ledCount - 1}</span><${EditField} type="number" min="16" max="4096" value=${b.ledCount} onCommit=${(v) => app.setLedCount(v)} /></label>
       <p class="hint">The default covers every Kilter board. Only raise it if the scan reports LEDs near the end of the range. About ${Math.round(2 * Math.ceil(Math.sqrt(b.ledCount)) * 0.9)} seconds.</p>
-      ${sc.running ? html`<div class="progress"><div style=${{ width: `${Math.round(sc.progress * 100)}%` }}></div></div><p class="hint center">${sc.message}</p><${Btn} kind="wide" onClick=${() => app.cancelScan()}>Cancel<//>` : html`<${Btn} kind="primary wide" disabled=${!connected || b.align.running} onClick=${() => app.scanLeds()}>${b.leds.length ? 'Scan again' : 'Scan LEDs'}<//>`}
+      ${sc.running ? html`<div class="progress"><div style=${{ width: `${Math.round(sc.progress * 100)}%` }}></div></div><p class="hint center">${sc.message}</p><${Btn} kind="wide" onClick=${() => app.cancelScan()}>Cancel<//>` : b.leds.length ? html`<${Btn} kind="primary wide" disabled=${!connected || b.align.running} onClick=${() => app.scanLeds('missing')}>Scan missing holds${openHolds ? ` (${openHolds})` : ''}<//>
+        <p class="hint">Keeps the ${b.leds.length} LEDs already found and only looks for the rest. Run it again until nothing new turns up.</p>
+        <${Btn} kind="wide" disabled=${!connected || b.align.running} onClick=${() => app.scanLeds('fresh')}>Start over (forget all LEDs)<//>` : html`<${Btn} kind="primary wide" disabled=${!connected || b.align.running} onClick=${() => app.scanLeds('fresh')}>Scan LEDs<//>`}
       ${!sc.running && sc.message && !res && html`<p class="hint center">${sc.message}</p>`}
-      ${res && html`<div class="card"><b>${res.matched} holds matched to an LED</b> · ${res.found} LEDs located (highest position ${res.maxPos})
-        <div class=${res.unverified === 0 ? 'ok-t' : 'warn-t'}>${res.verifyOk} of ${res.verifyOk + res.verifyBad} mapped LEDs confirmed one by one${res.unverified ? `; ${res.unverified} could not be confirmed and were left out` : ''}</div>
+      ${res && html`<div class="card">${res.mode === 'missing' && html`<div><b>+${res.added} new</b> in this pass (${res.kept} kept)</div>`}<b>${res.matched} holds matched to an LED</b> · ${res.found} LEDs located (highest position ${res.maxPos})
+        <div class=${res.unverified === 0 ? 'ok-t' : 'warn-t'}>${res.verifyOk} of ${res.verifyOk + res.verifyBad} ${res.mode === 'missing' ? 'new' : 'mapped'} LEDs confirmed one by one${res.unverified ? `; ${res.unverified} could not be confirmed and were left out` : ''}</div>
         ${res.probed > 0 && html`<div class="hint">${res.probed} holds were matched by targeted checks after the patterns.</div>`}
-        ${res.unassigned > 0 && html`<div class="warn-t">${res.unassigned} holds have no LED (empty hole, dark LED, or not recognised). Check them with the light test.</div>`}
+        ${res.unassigned > 0 && html`<div class="warn-t">${res.unassigned} holds have no LED yet (empty hole, dark LED, or not recognised). "Scan missing holds" looks for them again.</div>`}
         ${(res.shiftPx?.[0] || res.shiftPx?.[1]) && html`<div class="hint">The camera had moved since the holds were detected: hold outlines were shifted by ${res.shiftPx[0]}, ${res.shiftPx[1]} px.</div>`}
         ${res.maxPos > res.range - Math.ceil(Math.sqrt(res.range)) && html`<div class="warn-t">LEDs found at the very end of the range: raise the range above and scan again.</div>`}
         ${res.uncertain > 0 && html`<div class="warn-t">${res.uncertain} with low confidence (amber dots).</div>`}

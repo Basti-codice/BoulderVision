@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   scanLayout, holdRegions, regionMeans, decodeHolds, orphanSpots, expectedLocation, planProbes, evaluateProbe,
   pathCheck, confirmPlan, evaluateConfirm, estimateShift, DEFAULT_RING_CM, ACCEPT_CONF,
+  restrictLayout, ledSignal, noiseFloorOf, DEFAULT_INNER_CM,
 } from '../../src/cv/ledmap.js';
 import { spotImage } from '../../src/cv/calibrate.js';
 import { convexHull, pointInPolygon } from '../../src/core/geometry.js';
@@ -367,4 +368,48 @@ test('edge cases: no holds, tiny N, duplicates, out of range', () => {
   const m5 = [[0], [0], [80], [0], [80]].map((a) => Float64Array.from(a));
   assert.ok(decodeHolds(m5, l5, { noiseFloor: 10 }).holds[0].reasons.includes('out-of-range'));
   assert.throws(() => decodeHolds([new Float64Array(1)], l5));
+});
+
+test('holdRegions innerPx: only the outer band of a big hold is measured, small holds stay whole', () => {
+  const sq = (cx, cy, r) => ({ cx, cy, poly: [[cx - r, cy - r], [cx + r, cy - r], [cx + r, cy + r], [cx - r, cy + r]] });
+  const holds = [sq(50, 50, 30), sq(150, 50, 5)];
+  const full = holdRegions(holds, 200, 100, 0), band = holdRegions(holds, 200, 100, 0, { innerPx: 7 });
+  const count = (l, k) => l.reduce((n, v) => n + (v === k + 1), 0);
+  assert.equal(band[50 * 200 + 50], 0, 'middle of the big hold left out');
+  assert.equal(band[50 * 200 + 22], 1, 'inner edge kept');
+  assert.ok(count(band, 0) < 0.5 * count(full, 0));
+  assert.equal(count(band, 1), count(full, 1), 'small hold unchanged');
+});
+
+test('ledSignal green: a green rim survives, achromatic banding (flicker) cancels', () => {
+  const W = 120, H = 80, dark = { data: new Uint8ClampedArray(W * H * 4) }, lit = { data: new Uint8ClampedArray(W * H * 4) };
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = (y * W + x) * 4, base = 90, band = 25 * Math.sin(y / 3);        // rolling-shutter band in the lit frame only
+    for (let c = 0; c < 3; c++) { dark.data[p + c] = base; lit.data[p + c] = base + band; }
+    dark.data[p + 3] = lit.data[p + 3] = 255;
+    if (Math.abs(Math.hypot(x - 60, y - 40) - 12) < 1.5) lit.data[p + 1] += 60;   // green ring
+  }
+  const g = ledSignal(lit, dark, W, H, { mode: 'green', pxPerCm: 1 }), l = ledSignal(lit, dark, W, H, { mode: 'luma', pxPerCm: 1 });
+  const ring = g[40 * W + 72], off = Math.max(...Array.from({ length: H }, (_, y) => g[y * W + 5]));
+  const lumaOff = Math.max(...Array.from({ length: H }, (_, y) => l[y * W + 5]));
+  assert.ok(ring > 40, `ring ${ring}`);
+  assert.ok(off <= 1, `green off-ring ${off}`);
+  assert.ok(lumaOff > 15, 'luma signal shows the bands (why green is used for the scan)');
+});
+
+test('incremental scan: restricted patterns map the holds that are still open, kept LEDs stay dark', () => {
+  const wall = buildWall({ w: 800, h: 800, seed: 7 }), truth = truthMap(wall), H = wall.detected.length;
+  const known = new Map([...truth].filter(([k]) => k % 3 !== 0));          // two thirds found by an earlier pass
+  const knownPos = new Set(known.values()), layout = restrictLayout(scanLayout(wall.N), knownPos);
+  assert.ok(layout.frames.every((f) => f.positions.every((p) => !knownPos.has(p))));
+  const labels = holdRegions(wall.detected, wall.w, wall.h, Math.round(DEFAULT_RING_CM * PX), { innerPx: Math.round(DEFAULT_INNER_CM * PX) });
+  const means = layout.frames.map((f, i) => regionMeans(labels, H, render(wall, f.positions, 300 + i)));
+  for (const m of means) for (const k of known.keys()) m[k] = 0;
+  const open = [...Array(H).keys()].filter((k) => !known.has(k)), vals = [];
+  for (const m of means) for (const k of open) vals.push(m[k]);
+  const dec = decodeHolds(means, layout, { noiseFloor: noiseFloorOf(vals) });
+  const fresh = new Map(); open.forEach((k) => { if (dec.holds[k].pos !== null) fresh.set(k, dec.holds[k].pos); });
+  const r = score(fresh, new Map([...truth].filter(([k]) => !known.has(k))));
+  console.log(`# incremental: ${r.right}/${r.total} open holds mapped, wrong ${r.wrong}`);
+  assert.ok(r.right >= 0.97 * r.total && r.wrong === 0);
 });

@@ -34,6 +34,14 @@ await page.click('text=Demo');
 await page.click('text=Start demo wall');
 await page.waitForFunction(() => window.__bv.s.cam.status === 'on', null, { timeout: 15000 });
 await page.evaluate(() => window.__bv.setCorners(window.__bv.world.corners.map((c) => c.slice())));
+// arrow pad: pick a corner, one tap = one camera pixel, then put the exact corners back
+await page.click('button.btn:has-text("Bottom right")');
+const c0 = await page.evaluate(() => window.__bv.s.corners[2].slice());
+await page.locator('.dpad .right').tap(); await page.locator('.dpad .up').tap();
+const c1 = await page.evaluate(() => ({ c: window.__bv.s.corners[2].slice(), sel: window.__bv.s.ui.corner }));
+check('arrow pad nudges the chosen corner by one pixel', c1.sel === 2 && Math.abs(c1.c[0] - c0[0] - 1) < 0.01 && Math.abs(c1.c[1] - c0[1] + 1) < 0.01, JSON.stringify({ c0, c1 }));
+await shot('02b-nudge');
+await page.evaluate(() => window.__bv.setCorners(window.__bv.world.corners.map((c) => c.slice())));
 await shot('02-align');
 await page.click('text=Continue');
 await page.waitForFunction(() => !window.__bv.s.detect.busy && window.__bv.holds.length > 0, null, { timeout: 90000 });

@@ -46,6 +46,16 @@ export { scanLayout };
 export const DEFAULT_RING_CM = 1.5;
 
 /**
+ * Only the outer band of a hold is measured: pixels deeper than this inside the outline are left out. On the real wall
+ * the green light shows at the INNER edge of the hold, while the middle of a big hold stays dark (or catches stray
+ * light); with the whole polygon counted, a large volume's rim was a small minority of its pixels and its brightness
+ * got diluted below the noise floor. 2.5 cm keeps the whole rim even with outlines a bit too big; small holds are not
+ * affected (the band covers them completely). Simulation (6 scenarios x 2 seeds, rim drawn at the outline): 2-3 cm map
+ * exactly as many holds as the full polygon, 1 cm loses some with too-big outlines.
+ */
+export const DEFAULT_INNER_CM = 2.5;
+
+/**
  * Brightness statistic of a region: mean of its brightest TOP_FRACTION of pixels. Only the rim of a lit hold glows
  * (the surface may be dark or saturated), so a plain mean is diluted when the region is larger than the lit part
  * (outline detected too small: most of the rim falls into the thin ring); a small fraction picks up one-sided bleed from
@@ -118,15 +128,20 @@ export const CONFIRM_OFF_REL = 0.35;
  * @param {number} ringPx ring width in px (e.g. Math.round(DEFAULT_RING_CM * pxPerCm)); 0 = polygons only
  * @returns {Int32Array} length width*height; 0 = no hold, k+1 = hold index k
  */
-export function holdRegions(holds, width, height, ringPx) {
+export function holdRegions(holds, width, height, ringPx, { innerPx = 0 } = {}) {
   const labels = new Int32Array(width * height);
   const centreD2 = (k, x, y) => (holds[k].cx - x) ** 2 + (holds[k].cy - y) ** 2;
   holds.forEach((h, k) => rasterizePolygon(h.poly, width, height, (i, x, y) => {
     const cur = labels[i] - 1;
     if (cur < 0 || centreD2(k, x, y) < centreD2(cur, x, y)) labels[i] = k + 1;
   }));
-  if (ringPx <= 0 || holds.length === 0) return labels;
+  if (ringPx > 0 && holds.length) growRing(labels, holds, width, height, ringPx, centreD2);
+  // rim band only: drop the hold's inner part (its surface is dark or saturated; the light leaks out at the edge)
+  if (innerPx > 0) holds.forEach((h, k) => rasterizePolygon(shrinkPolygon(h, innerPx), width, height, (i) => { if (labels[i] === k + 1) labels[i] = 0; }));
+  return labels;
+}
 
+function growRing(labels, holds, width, height, ringPx, centreD2) {
   // Multi-source BFS, one layer per pixel of ring. Alternating 4- and 8-neighbourhood layers gives an octagonal
   // distance, a close approximation of the Euclidean one. `layer` remembers in which layer a pixel was claimed, so a
   // pixel reached by two holds in the same layer goes to the nearer hold centre.
@@ -650,4 +665,72 @@ export function evaluateConfirm(means, plan, assigned, holds, { pxPerCm = 2.8, b
   }
   const ok = results.filter((r) => r.ok).length;
   return { holds: results.sort((a, b) => a.pos - b.pos), unexpected, ok, bad: results.length - ok };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// G. Incremental scans
+
+/**
+ * The scan layout with every position in `known` left dark: an incremental scan only lights the LEDs that are still
+ * missing, so the holds found before neither need to be decoded again nor spill light onto their neighbours. Frame
+ * order and codes are unchanged (decodeHolds works as before); frames can end up empty.
+ *
+ * @param {{q:number, Q:number, N:number, frames:Array<{positions:number[]}>}} layout from scanLayout
+ * @param {Set<number>} known positions that stay off
+ */
+export function restrictLayout(layout, known) {
+  return { ...layout, frames: layout.frames.map((f) => ({ ...f, positions: f.positions.filter((p) => !known.has(p)) })) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// H. Signal image
+
+/** Local background removed from the green signal: box half-width in cm (well above a hold rim, below a person). */
+export const SIGNAL_BG_CM = 10;
+
+/**
+ * Signal image of a lit frame against the dark reference (RGBA, same size).
+ *  - 'luma':  mean of the three channel differences minus its global median (any LED colour; used by the link test).
+ *  - 'green': green difference minus the mean red/blue difference, minus its local mean over SIGNAL_BG_CM. A green LED
+ *    raises mostly G, while gym-light flicker, rolling-shutter bands and exposure drift change all channels alike and
+ *    cancel out; the local mean removes what remains of slow gradients. Measured on the wall, the old luma signal had a
+ *    noise floor of ~17 grey levels and left most holds "dark"; G alone is ~3x the luma response of a green LED.
+ *
+ * @param {{data: Uint8ClampedArray|Uint8Array}} frame RGBA
+ * @param {{data: Uint8ClampedArray|Uint8Array}} dark  RGBA reference with all LEDs off
+ * @param {number} width
+ * @param {number} height
+ * @param {{mode?: 'luma'|'green', pxPerCm?: number}} [options]
+ * @returns {Uint8Array} 0..255
+ */
+export function ledSignal(frame, dark, width, height, { mode = 'luma', pxPerCm = 2.8 } = {}) {
+  const N = width * height, f = frame.data, b = dark.data, sig = new Uint8Array(N);
+  if (mode === 'green') {
+    const d = new Float32Array(N);
+    for (let i = 0, p = 0; i < N; i++, p += 4) d[i] = (f[p + 1] - b[p + 1]) - ((f[p] - b[p]) + (f[p + 2] - b[p + 2])) / 2;
+    const bg = boxMean(d, width, height, Math.max(3, Math.round(SIGNAL_BG_CM * pxPerCm)));
+    for (let i = 0; i < N; i++) { const v = d[i] - bg[i]; sig[i] = v <= 0 ? 0 : v >= 255 ? 255 : v; }
+    return sig;
+  }
+  const d = new Int16Array(N), hist = new Uint32Array(256);
+  for (let i = 0, p = 0; i < N; i++, p += 4) { const v = ((f[p] - b[p]) + (f[p + 1] - b[p + 1]) + (f[p + 2] - b[p + 2])) / 3; d[i] = v; hist[Math.max(0, Math.min(255, (v | 0) + 128))]++; }
+  let acc = 0, med = 0; for (let k = 0; k < 256; k++) { acc += hist[k]; if (acc >= N / 2) { med = k - 128; break; } }
+  for (let i = 0; i < N; i++) sig[i] = Math.max(0, Math.min(255, d[i] - med));
+  return sig;
+}
+
+/** Mean of `src` over a (2r+1)^2 box, edges clamped. Separable running sums: O(w*h). */
+function boxMean(src, w, h, r) {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h), n = 2 * r + 1;
+  for (let y = 0; y < h; y++) {
+    const o = y * w; let s = 0;
+    for (let x = -r; x <= r; x++) s += src[o + Math.min(w - 1, Math.max(0, x))];
+    for (let x = 0; x < w; x++) { tmp[o + x] = s / n; s += src[o + Math.min(w - 1, x + r + 1)] - src[o + Math.max(0, x - r)]; }
+  }
+  for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let y = -r; y <= r; y++) s += tmp[Math.min(h - 1, Math.max(0, y)) * w + x];
+    for (let y = 0; y < h; y++) { out[y * w + x] = s / n; s += tmp[Math.min(h - 1, y + r + 1) * w + x] - tmp[Math.max(0, y - r) * w + x]; }
+  }
+  return out;
 }
