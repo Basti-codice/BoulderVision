@@ -49,3 +49,15 @@ test('wall: a status warning takes the right end of the top row and wins over th
   assert.deepEqual(out.find((l) => l.pos === 9), { pos: 9, r: 255, g: 0, b: 0 });
   assert.equal(composeWall(layout, { status: null }).length, 0);
 });
+
+test('speech: a new problem is said at once, a lasting one again after a while; slow start and lives left are said too', async () => {
+  const { gameSpeech, SPEECH_REPEAT_MS } = await import('../../src/game/sound.js');
+  const s = (o) => ({ phase: 'check', problem: null, lives: 3, ...o });
+  assert.match(gameSpeech(s(), s({ problem: 'notSeen' }), 'de-DE'), /Kamera sieht dich nicht/);
+  assert.equal(gameSpeech(s({ problem: 'notSeen' }), s({ problem: 'notSeen' }), 'de-DE', 2000), null, 'not again right away');
+  assert.match(gameSpeech(s({ problem: 'notSeen' }), s({ problem: 'notSeen' }), 'en', SPEECH_REPEAT_MS), /cannot see you/);
+  assert.match(gameSpeech(s(), s({ phase: 'ready', startedSlow: true }), 'de'), /startet trotzdem/);
+  assert.equal(gameSpeech(s({ phase: 'running' }), s({ phase: 'running', lives: 2 }), 'de'), 'Noch 2 Leben.');
+  assert.equal(gameSpeech(s({ phase: 'running', lives: 1 }), s({ phase: 'running', lives: 0 }), 'de'), null, 'the result is said at the end instead');
+  assert.match(gameSpeech(s({ phase: 'running' }), s({ phase: 'running', paused: true, problem: 'interrupted' }), 'de'), /unterbrochen/);
+});

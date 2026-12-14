@@ -29,6 +29,30 @@ export function resultText(id, score, record, lang = 'en') {
   return `${head} ${score} ${unit}.`;
 }
 
+const SPEECH = {
+  notSeen: ['Die Kamera sieht dich nicht. Stell dich ganz ins Bild.', 'The camera cannot see you. Step fully into view.'],
+  slowPose: ['Die Erkennung ist gerade zu langsam.', 'The pose detection is too slow right now.'],
+  slowWall: ['Die Wand reagiert gerade zu langsam.', 'The wall is responding too slowly right now.'],
+  interrupted: ['Pause. Die App war unterbrochen. Lass das Display an.', 'Paused. The app was interrupted. Keep the screen on.'],
+  startedSlow: ['Es ist langsam, das Spiel startet trotzdem.', 'It is slow, the game starts anyway.'],
+};
+/** How often a problem that persists is said again (ms). */
+export const SPEECH_REPEAT_MS = 12_000;
+/**
+ * What to say between two game states (the climber does not look at the phone): a new problem (readiness check, pause),
+ * a slow start, the lives left after a hit. Returns the text or null. `sinceSaidMs`: time since the current problem was last said.
+ */
+export function gameSpeech(prev, cur, lang = 'en', sinceSaidMs = Infinity) {
+  if (!cur) return null;
+  const de = lang.toLowerCase().startsWith('de'), pick = (k) => SPEECH[k][de ? 0 : 1];
+  if (cur.problem && SPEECH[cur.problem] && (cur.problem !== prev?.problem || sinceSaidMs >= SPEECH_REPEAT_MS)) return pick(cur.problem);
+  if (prev?.phase === 'check' && cur.phase === 'ready' && cur.startedSlow) return pick('startedSlow');
+  if (prev && cur.phase === 'running' && cur.lives != null && prev.lives != null && cur.lives < prev.lives && cur.lives > 0) {
+    return de ? `Noch ${cur.lives} Leben.` : `${cur.lives} ${cur.lives === 1 ? 'life' : 'lives'} left.`;
+  }
+  return null;
+}
+
 // [frequency Hz, duration s, start offset s, wave] per note
 const TONES = {
   tick: [[660, 0.12, 0, 'sine']],

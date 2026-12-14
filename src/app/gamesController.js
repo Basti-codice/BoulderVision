@@ -10,7 +10,7 @@ import { WallTest } from '../game/walltest.js';
 import { buildLayout, composeWall, isReserved } from '../game/wallhud.js';
 import { LIMB_COLORS } from '../outputs/sinks.js';
 import { rng } from '../core/rng.js';
-import { gameSoundEvents, resultText } from '../game/sound.js';
+import { gameSoundEvents, gameSpeech, resultText } from '../game/sound.js';
 
 const BEST_KEY = 'bv.game.best';
 const OPTS_KEY = 'bv.game.opts';
@@ -201,6 +201,10 @@ export class GamesController {
   /** Beeps for what changed since the last check, and the spoken result once a real game is over. */
   _sounds(g, st) {
     const a = this.app, id = a.s.game.current, events = gameSoundEvents(this.prevState, st, { id, record: g.record });
+    const lang = (typeof navigator !== 'undefined' && navigator.language) || 'en', now = performance.now();
+    const text = gameSpeech(this.prevState, st, lang, now - (this.saidAt ?? -Infinity));
+    if (text) { this.saidAt = now; setTimeout(() => a.sound?.say(text, lang), events.length ? 400 : 0); a.log('game', { said: st.problem || 'info', text }); } // after the beep
+    else if (!st.problem) this.saidAt = null;
     this.prevState = st;
     for (const e of events) a.sound?.play(e);
     if (!g.practice && (events.includes('over') || events.includes('record'))) {
@@ -216,8 +220,15 @@ export class GamesController {
     st.frames++; st.leds += leds; if (body) st.seen++;
     if (now - st.at < GAME_LOG_MS) return;
     const m = (k) => { const v = a.meter?.stats(k); return v ? Math.round(v.median) : null; };
-    a.log('game', { id: a.s.game.current, poseFps: a.s.live.fps, bodySeenPct: Math.round((100 * st.seen) / st.frames), ledsPerFrame: Math.round(st.leds / st.frames), ledFrameMs: m('ledFrame'), ledWriteMs: m('ledWrite'), ble: a.board?.diag ?? null, poseMs: m('pose'), throttled: a.s.health?.throttled ?? null, state: a.game?.state?.(now) });
+    const p = (k) => { const v = a.meter?.stats(k); return v ? { median: Math.round(v.median), p95: Math.round(v.p95) } : null; };
+    a.log('game', { id: a.s.game.current, poseFps: a.s.live.fps, bodySeenPct: Math.round((100 * st.seen) / st.frames), ledsPerFrame: Math.round(st.leds / st.frames), ledFrameMs: m('ledFrame'), ledWriteMs: m('ledWrite'), poseToWallMs: p('e2e'), ble: a.board?.diag ?? null, poseMs: m('pose'), throttled: a.s.health?.throttled ?? null, state: a.game?.state?.(now) });
     this._stats = { at: now, frames: 0, seen: 0, leds: 0 };
+  }
+
+  /** How the pipeline does right now, for a game's readiness check: pose rate and the time a frame takes to the wall. */
+  _health() {
+    const a = this.app, wall = a.meter?.stats('ledFrame');
+    return { poseFps: a.s.live.fps ?? null, wallMs: wall && wall.n >= 5 ? wall.median : null };
   }
 
   /** One frame: advance the game, build what the wall shows, send it, refresh the screen. */
@@ -230,7 +241,7 @@ export class GamesController {
     // use the hands (Coins) are happy with "a person is seen"
     const bodyNow = a.tracking && this.body.trackedAt(now) && this.body.centre ? this.body : null;
     const tracked = a.tracking ? (g.needsBody ? !!bodyNow : !!bodyNow || !!a.liveDraw?.person) : true;
-    g.update(now, { contacts: a.tracker?.contacts ?? NO_CONTACTS, body: bodyNow, tracked });
+    g.update(now, { contacts: a.tracker?.contacts ?? NO_CONTACTS, body: bodyNow, tracked, limbs: a.liveDraw?.limbs ?? null, health: this._health() });
     if (g.over && !this.overSeen) this._finish(g);
     const out = g.output(now);
     let body;
@@ -243,7 +254,7 @@ export class GamesController {
     const frame = composeWall(this.layout, { status: out.status ?? null, flashLeds: this._holdLeds(out.flash), gameLeds: out.leds, limbLeds: limbs, holdLeds: this._holdLeds(out.wallLit ?? out.lit), marks: out.marks, zones: out.zones, body, hud: out.hud, fx: out.fx }, { hudOn: this.hud });
     a.showLit = out.lit; a.showZones = out.screenZones ?? out.zones; a.showMarks = out.marks;
     a.showLeds = frame.map((l) => ({ ...l, x: this.ledAt.get(l.pos)?.x, y: this.ledAt.get(l.pos)?.y })).filter((l) => l.x != null);
-    a._pushLeds(frame); // latest wins: a slow link never queues frames, identical frames are not resent
+    a._pushLeds(frame, { poseT: this.bodyT }); // latest wins: a slow link never queues frames, identical frames are not resent; poseT: for the pose -> wall time
     this._logStats(now, frame.length, bodyNow);
     if (now - this.uiAt >= UI_INTERVAL_MS || g.over) {
       this.uiAt = now;

@@ -18,6 +18,9 @@
 // hold without light would be an invisible target or trap.
 
 import { GO_MS } from './wallhud.js';
+import { DodgeGame, dodgeGrid } from './dodge.js';
+
+export { DodgeGame, dodgeGrid };
 
 /** Light colours (3-3-2 bit friendly on the LED board). */
 export const COLORS = {
@@ -37,7 +40,6 @@ export const COLORS = {
   hunter: { r: 255, g: 0, b: 255 },
   hunterFrozen: { r: 90, g: 0, b: 110 },
   freeze: { r: 120, g: 255, b: 0 },      // lime: neither the green flash nor the cyan of a hand
-  you: { r: 0, g: 80, b: 255 },          // Dodge: the holds your hands and feet are on (one colour for all four)
   countdown: { r: 255, g: 255, b: 255 },
   go: { r: 0, g: 255, b: 0 },
   paused: { r: 255, g: 150, b: 0 },      // the camera lost the climber: the game waits
@@ -49,7 +51,7 @@ export const COLORS = {
  */
 export const GAMES = [
   { id: 'coins', title: 'Coins', unit: 'points', options: ['difficulty'], blurb: 'Grab the lit coin holds with your hands. Quick grabs build a combo (up to x3). 60 seconds.' },
-  { id: 'dodge', title: 'Dodge', unit: 'seconds', noHud: true, options: ['difficulty', 'limbs'], blurb: 'Red blocks fall down the wall step by step; a new one waits dim orange at the top first. Keep your whole body out of them. Gaps are always wide enough for you. Corners amber: the camera lost you, the game waits.' },
+  { id: 'dodge', title: 'Dodge', unit: 'seconds', noHud: true, options: ['difficulty'], blurb: 'Red blocks fall down the wall step by step; a new one waits dim orange at the top first. Keep your whole body out of them; gaps are always wide enough. Your hands light cyan, your feet orange, yellow = touching a block. It starts once the camera sees you (one dim dot in the middle), then 3-2-1. Corners amber: the game waits.' },
   { id: 'chaser', title: 'Chaser', unit: 'seconds', options: ['difficulty'], blurb: 'A purple light hunts you across the wall and gets faster. Keep your whole body away from it; grab the green hold to freeze it for a few seconds.' },
 ];
 /** Settings a game can ask for (GAMES[].options); the Games area draws them. */
@@ -86,44 +88,6 @@ const COINS = {
   flash: 450,               // ms a collected hold stays green
   soonMs: 3_000,            // a coin changes colour this long before it disappears
 };
-
-/**
- * Dodge. Single blocks (a couple of LEDs wide, one LED row high) fall down the wall in steps, all in the same beat: the wall
- * only needs a new picture when they step, which a slow Bluetooth link can keep up with. A new block first waits dim in the
- * top row (warning), then falls red. Blocks never leave a gap narrower than the body: two blocks that are on the climber at the
- * same time either overlap or leave room for the whole body. The climber's whole body counts; a hit is judged on the block
- * positions the wall shows.
- */
-const DODGE_LEVELS = {
-  // stepMs: one LED row down per step, from startStepMs to minStepMs over rampS seconds; blocks: how many fall at once (grows the same way)
-  easy:   { lives: 5, startStepMs: 1000, minStepMs: 700, startBlocks: 2, maxBlocks: 4, spawnMs: 2600, minSpawnMs: 1700, blockLeds: 2, aim: 0.35, graceMs: 450, rampS: 150 },
-  medium: { lives: 3, startStepMs: 850,  minStepMs: 560, startBlocks: 2, maxBlocks: 5, spawnMs: 2200, minSpawnMs: 1300, blockLeds: 2, aim: 0.45, graceMs: 350, rampS: 150 },
-  hard:   { lives: 3, startStepMs: 700,  minStepMs: 450, startBlocks: 3, maxBlocks: 6, spawnMs: 1800, minSpawnMs: 1000, blockLeds: 2, aim: 0.55, graceMs: 250, rampS: 120 },
-};
-const DODGE = {
-  countdown: 3_000,
-  warnSteps: 3,             // a new block waits this many steps in the top row before it falls
-  invulnerableMs: 1_500,    // after a hit nothing else can cost a life for this long
-  hitFlash: 700,
-  bodyCm: 70,               // body width assumed until the pose says otherwise
-  maxBodyCm: 160,
-  gapMarginCm: 30,          // a gap between blocks is either closed or at least body + this
-  shrinkCm: 3,
-  comfortCmS: 15,           // sideways speed a climber manages without hurrying (reachability of a free gap)
-  reactS: 0.8,              // time to notice a new block              // a body part has to be this far inside a block to count (the edges of a cell are fuzzy)
-  pitchCm: 17,              // LED spacing assumed without an LED map (screen only)
-};
-
-/** LED rows of the playing field for Dodge: [{y, leds:[{pos, x}]}] top to bottom; without a map, a virtual grid (pos null). */
-export function dodgeGrid(wall) {
-  const f = wall.field ?? { x0: 0, y0: 0, x1: wall.RW, y1: wall.RH };
-  const rows = (wall.ledRows || []).map((r) => ({ y: r.reduce((t, l) => t + l.y, 0) / r.length, leds: r.filter((l) => l.x >= f.x0 && l.x <= f.x1).map((l) => ({ pos: l.pos, x: l.x })) }))
-    .filter((r) => r.leds.length && r.y >= f.y0 && r.y <= f.y1);
-  if (rows.length >= 4) return { rows, pitchX: wall.colPitchPx || DODGE.pitchCm * wall.pxPerCm, pitchY: wall.rowPitchPx || DODGE.pitchCm * wall.pxPerCm, mapped: true };
-  const p = DODGE.pitchCm * wall.pxPerCm, out = [];
-  for (let y = f.y0 + p / 2; y <= f.y1; y += p) { const leds = []; for (let x = f.x0 + p / 2; x <= f.x1; x += p) leds.push({ pos: null, x }); out.push({ y, leds }); }
-  return { rows: out, pitchX: p, pitchY: p, mapped: false };
-}
 
 /**
  * Chaser. The hunter flies towards the body centre; reaching the core of the body (torso, head) costs a life, then it restarts far
@@ -315,225 +279,6 @@ export class CoinGame extends Game {
 
   state() {
     return { phase: this.phase, paused: this.paused, score: this.score, combo: this.combo, collected: this.collected, secondsLeft: Math.ceil(this._left() / 1000), countdown: this.countdownLeft(this.cfg.countdown) };
-  }
-}
-
-/** Single blocks fall in steps; any body part in a red block (after a short grace) costs a life. */
-export class DodgeGame extends Game {
-  constructor(holds, wall, rand, difficulty = 'medium') {
-    super(holds, wall, rand);
-    this.difficulty = DODGE_LEVELS[difficulty] ? difficulty : 'medium';
-    this.cfg = { ...DODGE, ...DODGE_LEVELS[this.difficulty] };
-    this.sweepColor = COLORS.danger;
-    this.grid = dodgeGrid(wall);
-    this.lives = this.cfg.lives;
-    this.blocks = [];        // {id, row, cx (px), w (px), waitSteps (>0: warning in the top row), hitUntil}
-    this.nextId = 1;
-    this.nextStepAt = 0;
-    this.nextSpawnAt = 0;
-    this.inBlockSince = null;
-    this.invulnerableUntil = -Infinity;
-    this.hitUntil = -Infinity;
-    this.survived = 0;       // seconds
-    this.bodyCm = this.cfg.bodyCm;
-    this.seen = false;       // body tracked in the last update (screen: "the camera sees you")
-    this.steps = 0;
-  }
-
-  get needsBody() { return true; }
-  /** 0 at the start, 1 after rampS seconds. */
-  get ramp() { return clamp(this.survived / this.cfg.rampS, 0, 1); }
-  stepMs() { return Math.round(this.cfg.startStepMs + (this.cfg.minStepMs - this.cfg.startStepMs) * this.ramp); }
-  /** Falling speed in cm/s (screen and log only). */
-  speedCm() { return this.cm(this.grid.pitchY) / (this.stepMs() / 1000); }
-  maxBlocks() { return Math.round(this.cfg.startBlocks + (this.cfg.maxBlocks - this.cfg.startBlocks) * this.ramp); }
-  spawnMs() { return this.cfg.spawnMs + (this.cfg.minSpawnMs - this.cfg.spawnMs) * this.ramp; }
-  get blockW() { return this.cfg.blockLeds * this.grid.pitchX; }
-  get rowsN() { return this.grid.rows.length; }
-
-  /** The rectangle a block covers on the wall (where it is shown). */
-  rectOf(b) {
-    const r = this.grid.rows[b.row], h = this.grid.pitchY / 2;
-    return { x0: b.cx - b.w / 2, x1: b.cx + b.w / 2, y0: r.y - h, y1: r.y + h };
-  }
-  /** LEDs of a block: those of its row within its width (at least the nearest one). */
-  ledsOf(b) {
-    const leds = this.grid.rows[b.row].leds, half = b.w / 2 + 0.2 * this.grid.pitchX;
-    const inside = leds.filter((l) => Math.abs(l.x - b.cx) <= half);
-    if (inside.length) return inside;
-    return [leds.reduce((best, l) => (Math.abs(l.x - b.cx) < Math.abs(best.x - b.cx) ? l : best))];
-  }
-  /** Row of the LED grid nearest to y (px). */
-  rowAt(y) {
-    let best = 0;
-    this.grid.rows.forEach((r, i) => { if (Math.abs(r.y - y) < Math.abs(this.grid.rows[best].y - y)) best = i; });
-    return best;
-  }
-
-  /** Body width the gaps are made for: the measured one, within limits. */
-  get needPx() { return this.px(clamp(this.bodyCm, this.cfg.bodyCm, this.cfg.maxBodyCm) + this.cfg.gapMarginCm); }
-
-  /**
-   * Would a block at cx (virtual row rowOffset) leave a gap narrower than the body next to a block it shares the climber with? All
-   * blocks move in the same beat, so their distance in rows never changes: blocks less than a body height apart can be on the
-   * climber together. Their spans must leave every gap either closed or body-wide, and at least one body-wide gap.
-   */
-  _pinches(cx, rowOffset, bodyRows, body = null) {
-    const w = this.blockW, need = this.needPx, f = this.field;
-    const near = this.blocks.filter((b) => Math.abs(this._vrow(b) - rowOffset) <= bodyRows);
-    // every neighbour on its own: overlapping (one obstacle) or a body-wide gap, never a gap that only looks passable
-    for (const b of near) { const g = Math.abs(b.cx - cx) - (b.w + w) / 2; if (g > 0 && g < need) return true; }
-    const spans = [...near.map((b) => [b.cx - b.w / 2, b.cx + b.w / 2]), [cx - w / 2, cx + w / 2]].sort((a, b) => a[0] - b[0]);
-    // merge overlapping spans; every gap between two of them must be 0 (closed) or >= need, and one free gap must fit the body
-    const merged = [];
-    for (const s of spans) { const last = merged[merged.length - 1]; if (last && s[0] <= last[1]) last[1] = Math.max(last[1], s[1]); else merged.push([...s]); }
-    const free = [[f.x0, merged[0][0]], ...merged.slice(1).map((m, i) => [merged[i][1], m[0]]), [merged[merged.length - 1][1], f.x1]].filter(([a, b]) => b - a >= need);
-    if (!free.length) return true;
-    if (!body?.centre) return false;
-    // the climber must be able to get into a free gap before the new block reaches them: reach = comfortable speed x time left
-    const rowsToBody = Math.max(0, this.rowAt(body.bounds?.y0 ?? body.centre.y)) + this.cfg.warnSteps;
-    const reach = this.px(this.cfg.comfortCmS) * Math.max(0, (rowsToBody * this.stepMs()) / 1000 - this.cfg.reactS);
-    const x = body.centre.x, half = need / 2, bw = (body.bounds ? body.bounds.x1 - body.bounds.x0 : this.px(this.bodyCm)) / 2;
-    // blocks on the body right now are walls: the climber cannot cross them before they have passed below
-    const top = this.rowAt(body.bounds?.y0 ?? body.centre.y), bottom = this.rowAt(body.bounds?.y1 ?? body.centre.y);
-    const walls = this.blocks.filter((b) => b.waitSteps === 0 && b.row >= top - 1 && b.row <= bottom);
-    return !free.some(([a, b]) => {
-      const tx = clamp(x, a + half, b - half);
-      if (Math.abs(tx - x) > reach) return false;
-      const lo = Math.min(x, tx) - bw, hi = Math.max(x, tx) + bw;
-      return !walls.some((wb) => wb.cx + wb.w / 2 > lo && wb.cx - wb.w / 2 < hi && !(wb.cx + wb.w / 2 > x - bw && wb.cx - wb.w / 2 < x + bw));
-    });
-  }
-  /** Row counted on one line for all blocks: a waiting block is above the top row by its remaining steps. Every step adds 1 to all. */
-  _vrow(b) { return b.row - b.waitSteps; }
-
-  /** A new block in the top row: often above the climber (that is the game), never a pinch, never right on top of a climber up high. */
-  _spawn(body) {
-    const f = this.field, w = this.blockW, bodyRows = Math.max(2, Math.ceil(this.px(170) / this.grid.pitchY));
-    const topRow = body?.bounds ? this.rowAt(body.bounds.y0) : this.rowsN;
-    const tooHigh = topRow <= this.cfg.warnSteps + 2; // the climber is near the top: a block above them would arrive with no time to react
-    for (let attempt = 0; attempt < 12; attempt++) {
-      let cx;
-      if (body?.centre && !tooHigh && this.rand() < this.cfg.aim) cx = body.centre.x + (this.rand() * 2 - 1) * this.px(this.bodyCm) * 0.6;
-      else cx = f.x0 + w / 2 + this.rand() * (f.x1 - f.x0 - w);
-      cx = clamp(cx, f.x0 + w / 2, f.x1 - w / 2);
-      if (tooHigh && body?.bounds && cx + w / 2 > body.bounds.x0 - this.px(25) && cx - w / 2 < body.bounds.x1 + this.px(25)) continue;
-      if (this.blocks.some((b) => b.waitSteps > 0 && Math.abs(b.cx - cx) < w * 1.5)) continue; // two warnings side by side read as one
-      if (this._pinches(cx, -this.cfg.warnSteps, bodyRows, body)) continue;
-      this.blocks.push({ id: this.nextId++, row: 0, cx, w, waitSteps: this.cfg.warnSteps, hitUntil: -Infinity });
-      return true;
-    }
-    return false;
-  }
-
-  /** One beat: waiting blocks count down, falling ones move a row; blocks below the last row are gone. */
-  _step() {
-    this.steps++;
-    for (const b of this.blocks) { if (b.waitSteps > 0) b.waitSteps--; else b.row++; }
-    this.blocks = this.blocks.filter((b) => b.row < this.rowsN);
-  }
-
-  /** Falling blocks whose rectangle a body part is in (well inside, see shrinkCm). */
-  _hitBlock(ctx) {
-    const falling = this.blocks.filter((b) => b.waitSteps === 0);
-    if (ctx.body?.tracked) return falling.find((b) => ctx.body.hitsRect(this.rectOf(b), this.cfg.shrinkCm).hit) ?? null;
-    for (const id of this.held(ctx.contacts)) {
-      const h = this.byId.get(id);
-      if (!h) continue;
-      const b = falling.find((x) => { const r = this.rectOf(x); return h.cx >= r.x0 && h.cx <= r.x1 && h.cy >= r.y0 && h.cy <= r.y1; });
-      if (b) return b;
-    }
-    return null;
-  }
-
-  update(now, arg) {
-    const ctx = contextOf(arg), t = (this.advance(now, ctx.tracked), this.t);
-    this.seen = !!ctx.body?.tracked;
-    if (ctx.body?.bounds) this.bodyCm = clamp(this.cm(ctx.body.bounds.x1 - ctx.body.bounds.x0), this.cfg.bodyCm, this.cfg.maxBodyCm);
-    if (this.phase === 'ready' && t >= this.cfg.countdown) { this.phase = 'running'; this.runStart = t; this.nextStepAt = t + this.stepMs(); this.nextSpawnAt = t; }
-    if (this.phase === 'running' && !this.paused) {
-      this.survived = (t - this.runStart) / 1000;
-      while (t >= this.nextStepAt) { this._step(); this.nextStepAt += this.stepMs(); }
-      if (t >= this.nextSpawnAt) {
-        if (this.blocks.length < this.maxBlocks()) this._spawn(ctx.body?.tracked ? ctx.body : null);
-        this.nextSpawnAt = t + this.spawnMs();
-      }
-      const hit = this._hitBlock(ctx);
-      if (hit && t >= this.invulnerableUntil) {
-        this.inBlockSince ??= t;
-        if (t - this.inBlockSince >= this.cfg.graceMs) {
-          this.lives--;
-          hit.hitUntil = t + this.cfg.hitFlash;
-          this.invulnerableUntil = t + this.cfg.invulnerableMs;
-          this.hitUntil = t + this.cfg.hitFlash;
-          this.inBlockSince = null;
-          if (this.lives <= 0) this.finish();
-        }
-      } else if (!hit) this.inBlockSince = null;
-      this.score = Math.floor(this.survived);
-    }
-    this.remember(ctx.contacts);
-  }
-
-  /** Colour of a block right now. */
-  colorOf(b) { return this.t < b.hitUntil ? COLORS.hit : b.waitSteps > 0 ? COLORS.warn : COLORS.danger; }
-
-  /** Holds under a block (screen without an LED map). */
-  get lit() {
-    const m = new Map();
-    if (this.phase !== 'running') return m;
-    for (const b of this.blocks) { const r = this.rectOf(b), c = this.colorOf(b); for (const h of this.holds) if (!m.has(h.id) && h.cx >= r.x0 && h.cx <= r.x1 && h.cy >= r.y0 && h.cy <= r.y1) m.set(h.id, c); }
-    return m;
-  }
-
-  /** The middle row's LEDs nearest the centre (countdown dots, go flash). */
-  _centreLeds(n) {
-    const row = this.grid.rows[Math.floor(this.rowsN / 2)], cx = (this.field.x0 + this.field.x1) / 2;
-    return [...row.leds].sort((a, b) => Math.abs(a.x - cx) - Math.abs(b.x - cx)).slice(0, n).sort((a, b) => a.x - b.x);
-  }
-  /** The outermost LEDs of the field (top/bottom row ends): the "pause" signal. */
-  _cornerLeds() {
-    const top = this.grid.rows[0].leds, bottom = this.grid.rows[this.rowsN - 1].leds;
-    return [top[0], top[top.length - 1], bottom[0], bottom[bottom.length - 1]];
-  }
-
-  /**
-   * What the wall shows, as LEDs: few and steady. Countdown: 3/2/1 white dots in the middle; start: a short green flash; running:
-   * the blocks; paused (camera lost the climber): the four corners amber; over: a red line running down, then dark.
-   */
-  wallLeds() {
-    const out = [], put = (leds, c) => { for (const l of leds) if (l.pos != null) out.push({ pos: l.pos, color: c }); };
-    if (this.phase === 'ready') { put(this._centreLeds(this.countdownLeft(this.cfg.countdown) || 1), COLORS.countdown); return out; }
-    if (this.phase === 'over') {
-      const row = Math.floor((this.t - this.overAt) / 110);
-      if (row < this.rowsN) put(this.grid.rows[row].leds.filter((_, i) => i % 2 === 0), this.record ? COLORS.record : COLORS.danger);
-      return out;
-    }
-    if (this.paused) { put(this._cornerLeds(), COLORS.paused); return out; }
-    if (this.t - this.runStart < GO_MS) put(this._centreLeds(5), COLORS.go);
-    for (const b of this.blocks) put(this.ledsOf(b), this.colorOf(b));
-    return out;
-  }
-
-  output() {
-    const running = this.phase === 'running' && !this.paused;
-    return {
-      lit: this.lit,
-      wallLit: new Map(),
-      flash: new Map(),
-      leds: this.wallLeds(),
-      zones: [], marks: [],
-      screenZones: this.phase === 'running' ? this.blocks.map((b) => ({ ...this.rectOf(b), color: this.colorOf(b) })) : [],
-      limbs: running,          // hands and feet on the wall only while playing
-      limbColor: COLORS.you,
-      bodyTint: null,
-      hud: null,
-      fx: null,
-    };
-  }
-
-  state() {
-    return { phase: this.phase, paused: this.paused, score: this.score, lives: this.lives, maxLives: this.cfg.lives, countdown: this.countdownLeft(this.cfg.countdown), speedCm: Math.round(this.speedCm()), blocks: this.blocks.length, seen: this.seen };
   }
 }
 
