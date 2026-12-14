@@ -70,7 +70,7 @@ export async function runLinkTest(io) {
   const stop = () => { if (io.cancelled?.()) throw new Error('Link test cancelled'); };
   const look = async () => { await io.settle(); stop(); return io.observe(); };
   const on = (idx) => idx.map((i) => ({ pos: leds[i], ...GREEN }));
-  const fast = () => board.t.fast;
+  const fastFails = () => board.t.wstats?.fastFails ?? 0; // a fast write the board refused = this packet size is too big
   board.configure(SAFE_LINK);
 
   // 1. calibrate (on all LEDs at once: the safe path is known to work at 20 bytes / 8 ms)
@@ -108,7 +108,7 @@ export async function runLinkTest(io) {
   for (const [k, c] of chunks.entries()) {
     say(`Bluetooth packet size ${c} bytes…`, 0.3 + (k / chunks.length) * 0.3);
     board.configure({ mode: 'safe', chunk: c, delay: SAFE_LINK.delay });
-    const wasFast = fast();
+    const failsBefore = fastFails();
     let ok = true, detail = null;
     for (let rep = 0; rep < 2 && ok; rep++) {
       try {
@@ -117,11 +117,11 @@ export async function runLinkTest(io) {
         const P = pick(n);
         await board.setLeds(on(P));
         const res = await check(P);
-        if (fast() !== wasFast) { ok = false; detail = 'fell back to acknowledged writes'; }
+        if (fastFails() !== failsBefore) { ok = false; detail = 'fell back to acknowledged writes'; }
         else if (!res.ok) { ok = false; detail = res; }
       } catch (e) { ok = false; detail = e.message; }
     }
-    if (fast() !== wasFast) board.t.fast = wasFast;              // the fallback only belongs to the oversized writes
+    if (fastFails() !== failsBefore) board.t.resetFast?.();      // the fallback only belongs to the oversized writes
     steps.push({ step: 'chunk', chunk: c, ok, detail });
     if (!ok) break;
     chunk = c;

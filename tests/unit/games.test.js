@@ -293,7 +293,7 @@ test('chaser: output has lives, speed and score ticks', () => {
   const hud = g.output().hud;
   assert.deepEqual([hud.top.kind, hud.top.count, hud.top.lit], ['segments', 3, 3]);
   assert.equal(hud.bottom.kind, 'ticks');
-  assert.equal(g.showsBody, true);
+  assert.equal(g.showsBody, false, 'no stick figure: too many LEDs for the Bluetooth link');
   assert.equal(g.state().maxLives, 3);
 });
 

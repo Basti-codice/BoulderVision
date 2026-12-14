@@ -355,7 +355,7 @@ const chase = await page.evaluate(async () => {
 console.log('   chaser', JSON.stringify(chase));
 check('chaser game: the hunter is a light on the wall, everything off afterwards', chase.phase === 'running' && chase.hunter && chase.marks === 1 && chase.board >= 10 && chase.after === 0, JSON.stringify(chase));
 console.log('   games', JSON.stringify(games));
-check('game countdown is shown on the wall (one row of LEDs)', games.countdown.fx === 'countdown' && games.countdown.board >= 10 && games.countdown.board <= 30, JSON.stringify(games.countdown));
+check('game countdown is shown on the wall (every second LED of one row)', games.countdown.fx === 'countdown' && games.countdown.board >= 5 && games.countdown.board <= 16, JSON.stringify(games.countdown));
 check('coins game: coins plus the status strips on the wall', games.coins.phase === 'running' && games.coins.coins === 2 && games.coins.screen === 2 && games.coins.onWall && games.coins.hudOn && games.coins.board >= 10 && games.coins.board <= 72 && games.coins.dots >= games.coins.board - 2, JSON.stringify(games.coins));
 check('coins game without status strips: the coins and the limbs only', games.coinsNoHud.board >= 1 && games.coinsNoHud.board <= 7, JSON.stringify(games.coinsNoHud));
 check('dodge game: 3-2-1 countdown dots, then falling blocks on the wall, few LEDs, the climber seen', games.dodgeCountdown >= 2 && games.dodgeCountdown <= 3 && games.dodge.phase === 'running' && games.dodge.blocks >= 1 && games.dodge.zones === games.dodge.blocks && games.dodge.onWall >= games.dodge.blockLeds - 1 && games.dodge.board <= 20 && games.dodge.seen, JSON.stringify(games.dodge));
@@ -383,7 +383,7 @@ const area = await page.evaluate(async () => {
 });
 console.log('   games area', JSON.stringify(area));
 check('games area: own mode with tracking and the game cards', area.mode === 'games' && area.tracking && area.cards >= 2);
-check('wall test lights the wall without climbing and switches it off', area.test.active && area.test.current === 'walltest' && area.test.board >= 10 && area.afterTest === 0, JSON.stringify(area.test));
+check('wall test lights the wall without climbing and switches it off', area.test.active && area.test.current === 'walltest' && area.test.board >= 5 && area.afterTest === 0, JSON.stringify(area.test));
 check('responsiveness: preset and single values reach the tracker', area.fast.onMs === 30 && area.fast.preset === 'fast' && area.custom.onMs === 45 && area.custom.preset === 'custom');
 check('latency stats are in the debug report', ['pose', 'frame'].every((k) => area.latency.includes(k)) && area.contactSettings === 'balanced', JSON.stringify(area.latency));
 await shot('06d-games-area');
