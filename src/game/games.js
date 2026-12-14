@@ -559,7 +559,8 @@ export class ChaserGame extends Game {
     this.survived = 0;
   }
 
-  get showsBody() { return true; }
+  /** No stick figure on the wall: it was ~30 LEDs that changed with every pose frame and kept the slow link busy. */
+  get showsBody() { return false; }
   get needsBody() { return true; }
   speedCm() { return Math.min(this.cfg.maxSpeedCm, this.cfg.startSpeedCm + this.cfg.speedGainCm * this.survived); }
   get _pitch() { return Math.max(this.wall.rowPitchPx || 0, this.wall.colPitchPx || 0); }
@@ -664,12 +665,14 @@ export class ChaserGame extends Game {
 
   output() {
     const marks = [];
-    if (this.phase === 'running' && this.hunter) marks.push({ x: this.hunter.x, y: this.hunter.y, r: this.markRadiusPx, color: this.resting ? COLORS.hunterFrozen : COLORS.hunter });
+    // one LED (the nearest): it only changes when the hunter really moved on by an LED, which costs one small frame
+    if (this.phase === 'running' && this.hunter) marks.push({ x: this.hunter.x, y: this.hunter.y, r: this.markRadiusPx, color: this.resting ? COLORS.hunterFrozen : COLORS.hunter, one: true });
     return {
       lit: this.lit,
       flash: this.flashLit,
       zones: [], marks,
       bodyTint: this.t < this.hitUntil ? COLORS.hit : null,
+      limbColor: this.t < this.hitUntil ? COLORS.hit : null,  // caught: the held holds flash white (there is no stick figure to tint)
       hud: {
         top: { kind: 'segments', count: this.cfg.lives, lit: this.lives, color: COLORS.danger },
         bottom: { kind: 'ticks', count: Math.floor(this.survived / this.cfg.secondsPerTick) },

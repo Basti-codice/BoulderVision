@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMessage, decodeStream, encodeColor, AuroraBoard, MockTransport, decodeColor } from '../../src/board/aurora.js';
+import { buildMessage, decodeStream, encodeColor, AuroraBoard, MockTransport, BleTransport, WRITE_TIMEOUT_MS, decodeColor } from '../../src/board/aurora.js';
 
 // Reference implementation copied 1:1 from the supplied board.js, to guard against regressions.
 function refMessage(leds) {
@@ -143,4 +143,52 @@ test('board: link settings are validated and chunk size is used for the writes',
   b.configure({ mode: 'replace', chunk: 120, delay: 2 });
   await b.setLeds(Array.from({ length: 60 }, (_, i) => ({ pos: i, r: 255, g: 0, b: 0 })));
   assert.deepEqual(sizes, [120, 66]); // 60 LEDs = 3*60 + cmd + 5 framing bytes
+});
+
+/** A BleTransport with a fake characteristic: `failFast(n)` says whether the n-th fast write throws. */
+function fakeBle(failFast) {
+  const t = new BleTransport(), log = [];
+  let n = 0;
+  t.rx = {
+    properties: { writeWithoutResponse: true },
+    async writeValueWithoutResponse(c) { if (failFast(n++)) throw new Error('GATT busy'); log.push(['fast', c.length]); },
+    async writeValueWithResponse(c) { log.push(['acked', c.length]); },
+  };
+  return { t, log };
+}
+
+test('ble: one failed fast write is repeated acknowledged, the next chunk is fast again (no slow link for the rest of the session)', async () => {
+  const { t, log } = fakeBle((n) => n === 1);
+  for (let i = 0; i < 4; i++) await t.write(new Uint8Array(20));
+  assert.deepEqual(log.map((e) => e[0]), ['fast', 'acked', 'fast', 'fast']);
+  assert.equal(t.slow, false);
+  assert.deepEqual(t.wstats, { fast: 3, acked: 1, fastFails: 1, fastPauses: 0, timeouts: 0 });
+});
+
+test('ble: three failed fast writes in a row rest the fast write for a few seconds, then it is tried again', async () => {
+  let now = 1000; const real = performance.now; performance.now = () => now;
+  try {
+    const { t, log } = fakeBle((n) => n < 3);
+    for (let i = 0; i < 3; i++) await t.write(new Uint8Array(20));
+    assert.equal(t.slow, true);
+    await t.write(new Uint8Array(20));
+    assert.deepEqual(log.at(-1)[0], 'acked', 'resting: straight to the acknowledged write');
+    now += 6000;
+    assert.equal(t.slow, false);
+    await t.write(new Uint8Array(20));
+    assert.deepEqual(log.at(-1)[0], 'fast', 'after the rest the fast write is back');
+    assert.equal(t.wstats.fastPauses, 1);
+    t.resetFast(); assert.equal(t.slow, false);
+  } finally { performance.now = real; }
+});
+
+test('ble: a write that never finishes fails after the timeout instead of freezing the wall', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  const t = new BleTransport();
+  t.rx = { properties: { writeWithoutResponse: true }, writeValueWithoutResponse: () => new Promise(() => {}), writeValueWithResponse: () => new Promise(() => {}) };
+  const p = t.write(new Uint8Array(20));
+  const done = assert.rejects(p, /timed out/);
+  for (let i = 0; i < 2; i++) { ctx.mock.timers.tick(WRITE_TIMEOUT_MS); await new Promise((r) => setImmediate(r)); }
+  await done;
+  assert.equal(t.wstats.timeouts, 2, 'the fast write and the acknowledged retry');
 });

@@ -35,7 +35,8 @@ const clone = (o) => structuredClone(o);
 const SETTINGS_KEY = 'bv.settings';
 const MAX_SHOW_LEDS = 36;
 const MAX_PROBE_FRAMES = 40;       // per probing round: unusual boards must not turn the scan into an endless search
-const GAME_LED_INTERVAL_MS = 120;  // minimum time between LED frames (Bluetooth is slow)
+const GAME_LED_INTERVAL_MS = 120;
+const LED_MIN_GAP_MS = 110;       // _pushLeds: at most ~9 frames per second to the board, however often the game changes  // minimum time between LED frames (Bluetooth is slow)
 const ENDURANCE_LOG_MS = 60_000;   // live: one 'endurance' log line per minute (debug report)
 const WALL_SHOW_LEDS = 60;         // "show on the wall": LEDs per band (one Bluetooth message, safe current)
 const WALL_SHOW_MS = 3000;         // how long each band stays lit
@@ -53,7 +54,7 @@ export const store = createStore({
   outputs: { ws: { url: 'ws://localhost:8765', state: 'off', detail: '' }, serial: { state: 'off', detail: '' } },
   session: { recording: false, events: 0, duration: 0, replayT: null, playing: false, summary: null },
   toast: null, ui: { labels: true, grid: true, sheet: 'open' },
-  game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: true, limbs: true, sound: true, volume: 0.7 }, info: { onWall: false, hud: false, playable: 0 } },
+  game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: false, limbs: true, sound: true, volume: 0.7 }, info: { onWall: false, hud: false, playable: 0 } },
   kilterTab: 'test', show: { running: false, pattern: 'rainbow', speed: 1 }, routes: { items: [], active: null, brush: 'hand', sync: true },
 });
 
@@ -639,7 +640,7 @@ class App {
     this.log('endurance', {
       min: Math.round((now - this._liveSince) / 60000), fps, poseMs: st('pose'), ledMs: st('led'), ledWriteMs: st('ledWrite'), ledFrameMs: st('ledFrame'),
       battery: this.s.health.battery, charging: this.s.health.charging, throttled: this.s.health.throttled, game: this.game?.id ?? null,
-      ble: this.board ? { state: this.board.state, delay: this.board.delay, ...this.board.stats } : null,
+      ble: this.board ? { state: this.board.state, ...this.board.diag } : null,
     });
   }
 
@@ -829,7 +830,7 @@ class App {
     sp({ running: true, message: 'Sending frames…', result: null });
     try {
       const result = await runSpeedTest(this.board, positions, { progress: (message) => sp({ message }) });
-      result.stats = { ...this.board.stats };
+      result.stats = this.board.diag;
       if (this.Himg2wall && (this.source.kind === 'camera' || this.s.demo)) {
         sp({ message: 'Timing an LED on camera…' });
         result.seen = await this._seenLatency().catch((e) => ({ error: e.message }));
@@ -1396,8 +1397,8 @@ class App {
       board: {
         state: s.board.state, name: s.board.name, nick: s.board.nick || null, transport: t?.constructor?.name ?? null, ledRange: s.board.ledCount, ledsMapped: s.board.leds.length,
         confidenceHistogram: { '0-0.2': confBins[0], '0.2-0.4': confBins[1], '0.4-0.6': confBins[2], '0.6-0.8': confBins[3], '0.8-1': confBins[4] },
-        lastScan: s.board.scan.result, bleChunkDelayMs: this.board?.delay ?? null, bleWithoutResponse: t?.fast !== false, lastLedUpdateMs: this.board?.lastMs ?? null,
-        link: this.board?.link ?? null, linkStored: s.board.link, linkTest: s.board.linkTest.result, speed: s.board.speed.result, bleStats: this.board?.stats ?? null,
+        lastScan: s.board.scan.result, bleChunkDelayMs: this.board?.delay ?? null, bleWithoutResponse: !t?.slow, lastLedUpdateMs: this.board?.lastMs ?? null,
+        link: this.board?.link ?? null, linkStored: s.board.link, linkTest: s.board.linkTest.result, speed: s.board.speed.result, bleStats: this.board?.diag ?? null,
       },
       live: { running: s.live.running, variant: s.live.variant, activeVariant: s.live.activeVariant, delegate: s.live.delegate, fps: s.live.fps, latencyMs: s.live.latency, toleranceCm: s.live.tolCm, footUpCm: s.live.footUp, handUpCm: s.live.handUp, perspective: s.live.parallax, facing: s.live.facing, swapLR: s.live.swapLR, contactSettings: s.live.contact, latency: this.meter.snapshot(), session: s.session.summary },
       profile: { name: s.profileName, kilter: s.kilter, numbering: s.numbering, numberStart: s.numberStart, routes: s.routes.items.length },
@@ -1540,7 +1541,11 @@ class App {
     this._ledBusy = true;
     try {
       while (this._ledNext) {
+        // at most one frame per LED_MIN_GAP_MS: changes in between are merged into the next frame (latest wins)
+        const wait = (this._ledSentAt ?? -Infinity) + LED_MIN_GAP_MS - performance.now();
+        if (wait > 0) await sleep(wait);
         const { leds: next, sig: nextSig, at } = this._ledNext;
+        this._ledSentAt = performance.now();
         this._ledNext = null;
         await this.board.setLeds(next);
         this._ledSig = nextSig;

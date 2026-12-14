@@ -9,6 +9,20 @@ export const ADVERTISED = '4488b571-7806-4df6-bcff-a2897e4953ff';
 export const UART_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 export const UART_RX = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 
+/** Fast (unacknowledged) writes that fail in a row before they rest, and for how long (ms). */
+const FAST_FAILS_TO_PAUSE = 3;
+const FAST_PAUSE_MS = 5_000;
+/**
+ * A single Bluetooth write that has not finished after this long counts as failed. Without it one stuck write (Android
+ * waits up to ~30 s for a GATT operation) freezes the wall while the game runs on: the 2026-12-10 Dodge block that stood
+ * for 20 s and then jumped 8 rows.
+ */
+export const WRITE_TIMEOUT_MS = 1_500;
+function withTimeout(p, ms, what) {
+  let timer;
+  return Promise.race([p, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${what} timed out after ${ms} ms`)), ms); })]).finally(() => clearTimeout(timer));
+}
+
 const CMD_ONLY = 84, CMD_FIRST = 82, CMD_MIDDLE = 81, CMD_LAST = 83;
 export const MAX_LEDS_PER_FRAME = 84;
 
@@ -94,7 +108,11 @@ export function decodeStream(bytes) {
 // ---------- transports ----------
 
 export class BleTransport {
-  constructor() { this.device = null; this.rx = null; this.onDisconnect = () => {}; }
+  constructor() {
+    this.device = null; this.rx = null; this.onDisconnect = () => {};
+    this.fastFailsInRow = 0; this.fastPausedUntil = 0;
+    this.wstats = { fast: 0, acked: 0, fastFails: 0, fastPauses: 0, timeouts: 0 }; // per Bluetooth write (chunk), for the debug report
+  }
   static supported() { return typeof navigator !== 'undefined' && !!navigator.bluetooth; }
   get connected() { return !!(this.device && this.device.gatt.connected && this.rx); }
   get name() { return this.device?.name || 'Board'; }
@@ -130,13 +148,29 @@ export class BleTransport {
     const service = await server.getPrimaryService(UART_SERVICE);
     this.rx = await service.getCharacteristic(UART_RX);
   }
+  /**
+   * Without response is much faster (no round trip per 20 bytes). A failed fast write is repeated acknowledged. Only after
+   * FAST_FAILS_TO_PAUSE failures in a row the fast write rests for FAST_PAUSE_MS and is then tried again: one transient error
+   * (a busy radio) must not slow the rest of the session down for good (wall test 2026-12-10: 85 ms -> 654 ms per frame).
+   */
   async write(chunk) {
-    // Without response is much faster (no round trip per 20 bytes); fall back to the acknowledged write on any error.
-    if (this.fast !== false && this.rx.properties?.writeWithoutResponse && this.rx.writeValueWithoutResponse) {
-      try { await this.rx.writeValueWithoutResponse(chunk); return; } catch { this.fast = false; }
+    const canFast = this.rx.properties?.writeWithoutResponse && this.rx.writeValueWithoutResponse;
+    if (canFast && performance.now() >= this.fastPausedUntil) {
+      try { await withTimeout(this.rx.writeValueWithoutResponse(chunk), WRITE_TIMEOUT_MS, 'Bluetooth write'); this.fastFailsInRow = 0; this.wstats.fast++; return; }
+      catch (e) {
+        this.wstats.fastFails++;
+        if (/timed out/.test(e.message)) this.wstats.timeouts++;
+        if (++this.fastFailsInRow >= FAST_FAILS_TO_PAUSE) { this.fastFailsInRow = 0; this.fastPausedUntil = performance.now() + FAST_PAUSE_MS; this.wstats.fastPauses++; }
+      }
     }
-    await this.rx.writeValueWithResponse(chunk);
+    try { await withTimeout(this.rx.writeValueWithResponse(chunk), WRITE_TIMEOUT_MS, 'Bluetooth write'); }
+    catch (e) { if (/timed out/.test(e.message)) this.wstats.timeouts++; throw e; }
+    this.wstats.acked++;
   }
+  /** Forget earlier fast-write failures (after the link test's deliberately oversized packets). */
+  resetFast() { this.fastFailsInRow = 0; this.fastPausedUntil = 0; }
+  /** True while the fast write rests after repeated failures (every chunk then waits for the board's answer). */
+  get slow() { return performance.now() < this.fastPausedUntil; }
   close() { if (this.device?.gatt.connected) this.device.gatt.disconnect(); }
 }
 
@@ -180,6 +214,8 @@ export class AuroraBoard extends EventTarget {
   configure(link) { this.link = normalizeLink(link); this.delay = this.baseDelay; this.stale = true; }
   _status(s, detail) { this.state = s; this.dispatchEvent(new CustomEvent('status', { detail: { state: s, name: this.t.name, id: this.t.id ?? null, detail } })); }
   get connected() { return this.t.connected; }
+  /** What the link does right now, for the logs: settings, current pause between chunks, how chunks were written. */
+  get diag() { return { ...this.stats, mode: this.link.mode, chunk: this.link.chunk, delay: this.delay, lastMs: this.lastMs ?? null, writes: this.t.wstats ? { ...this.t.wstats, slowNow: !!this.t.slow } : null }; }
   setKnownPositions(list) { this.known = new Set(list); }
 
   /** Connect; with `device` (from getDevices) without the picker. */

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { GamesController } from '../../src/app/gamesController.js';
 import { WallTest, WALL_TEST_MS } from '../../src/game/walltest.js';
 import { COLORS } from '../../src/game/games.js';
-import { MAX_GAME_LEDS } from '../../src/game/wallhud.js';
+import { MAX_GAME_LEDS, MAX_HUD_LEDS } from '../../src/game/wallhud.js';
 import { rng } from '../../src/core/rng.js';
 
 /** 33 landmarks of a standing climber (wall px), centre (cx, cy), 170 cm tall. */
@@ -200,7 +200,7 @@ test('wall test: runs through every display once, within the LED cap, and ends',
   }
   assert.deepEqual([...kinds].sort(), ['countdown', 'go', 'sweep']);
   assert.deepEqual(seen, { zonesWarn: true, zonesRed: true, strips: true, targets: true });
-  assert.ok(frames.filter(Array.isArray).every((f) => f.length <= MAX_GAME_LEDS));
+  assert.ok(frames.filter(Array.isArray).every((f) => f.length <= MAX_GAME_LEDS + MAX_HUD_LEDS), "field + strip budget");
   assert.ok(frames.filter(Array.isArray).some((f) => f.length >= 15), 'something real was shown');
   assert.equal(app.game.over, true);
   assert.equal(app.s.game.best['walltest:medium'], undefined, 'a practice run is no record');
@@ -228,4 +228,17 @@ test('the hunter is also drawn on the screen mirror (marks), even without an LED
   tick(app, t0 + 3300); tick(app, t0 + 3500);
   assert.ok(app.showMarks?.length === 1, 'a mark for the screen');
   assert.equal(app.showLeds.length, 0, 'no LED field: nothing for the wall');
+});
+
+test('status strips: settings saved before version 2 start with the strips off, newer ones keep the choice', () => {
+  const { app, store } = makeApp();
+  app.s.game.opts.hud = false;                                   // the new default
+  store.set('bv.game.opts', JSON.stringify({ difficulty: 'hard', hud: true }));
+  app.games.load();
+  assert.equal(app.s.game.opts.hud, false, 'old settings: strips off (they cost too much Bluetooth time)');
+  assert.equal(app.s.game.opts.difficulty, 'hard', 'the rest is kept');
+  app.games.setOpts({ hud: true });
+  assert.equal(JSON.parse(store.get('bv.game.opts')).v, 2);
+  app.games.load();
+  assert.equal(app.s.game.opts.hud, true, 'a choice made now is kept');
 });

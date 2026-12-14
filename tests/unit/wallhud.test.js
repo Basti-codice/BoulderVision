@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLayout, composeWall, isReserved, MAX_GAME_LEDS, GO_MS } from '../../src/game/wallhud.js';
+import { buildLayout, composeWall, isReserved, MAX_GAME_LEDS, MAX_HUD_LEDS, GO_MS } from '../../src/game/wallhud.js';
 import { rng } from '../../src/core/rng.js';
 
 const PX = 2.8;
@@ -15,6 +15,9 @@ function board(seed = 3) {
 const L = buildLayout(board(), PX);
 const posOf = (leds) => new Set(leds.map((l) => l.pos));
 const cnt = (frame, f) => frame.filter(f).length;
+/** A cap high enough not to matter: for tests of geometry and priority, not of the LED budget. */
+const BIG = { cap: 1000, hudCap: 1000 };
+const even = (row) => row.filter((_, i) => i % 2 === 0);
 
 test('layout: rows, strips and the playing field are found; stray LEDs do not count', () => {
   assert.equal(L.rows.length, 24);
@@ -63,29 +66,30 @@ test('zones: every LED inside lights, hold or not; the HUD strips are not painte
   const red = { r: 255, g: 0, b: 0 }, white = { r: 255, g: 255, b: 255 };
   const x0 = L.middle[4].x - 15, x1 = L.middle[9].x + 15, y0 = L.rows[3][0].y - 15, y1 = L.rows[6][0].y + 15; // LED positions jitter by a few px
   const zone = [{ x0, x1, y0, y1, color: red }];
-  const f = composeWall(L, { zones: zone }, { hudOn: true });
+  const f = composeWall(L, { zones: zone }, { hudOn: true, ...BIG });
   assert.equal(f.length, 6 * 4, '6 columns x 4 rows');
   const target = L.rows[4][6].pos, f2 = composeWall(L, { holdLeds: [{ pos: target, color: white }], zones: zone });
   assert.deepEqual(f2.find((l) => l.pos === target), { pos: target, ...white }, 'a flash on a red hold shows white');
-  const onTop = composeWall(L, { zones: [{ x0: 0, x1: 2000, y0: L.top[0].y - 5, y1: L.rows[1][0].y + 5, color: red }] }, { hudOn: true });
+  const onTop = composeWall(L, { zones: [{ x0: 0, x1: 2000, y0: L.top[0].y - 5, y1: L.rows[1][0].y + 5, color: red }] }, { hudOn: true, ...BIG });
   assert.ok(onTop.every((l) => !L.hudPos.has(l.pos)), 'with the strips on, a zone leaves them alone');
-  const noHud = composeWall(L, { zones: [{ x0: 0, x1: 2000, y0: L.top[0].y - 12, y1: L.top[0].y + 12, color: red }] }, { hudOn: false });
+  const noHud = composeWall(L, { zones: [{ x0: 0, x1: 2000, y0: L.top[0].y - 12, y1: L.top[0].y + 12, color: red }] }, { hudOn: false, ...BIG });
   assert.equal(noHud.length, 24, 'with the strips off the zone may light the top row');
 });
 
 test('a frame never exceeds the LED cap and keeps the targets', () => {
   const targets = L.middle.slice(0, 3).map((l) => ({ pos: l.pos, color: { r: 255, g: 200, b: 0 } }));
   const f = composeWall(L, { holdLeds: targets, zones: [{ x0: 0, x1: 5000, y0: 0, y1: 5000, color: { r: 255, g: 0, b: 0 } }], hud: { top: { kind: 'bar', value: 1, color: { r: 0, g: 255, b: 0 } } } });
-  assert.equal(f.length, MAX_GAME_LEDS);
+  assert.equal(f.length, MAX_GAME_LEDS + 12, 'the field is cut at its budget, the 12 strip LEDs have their own');
+  assert.ok(MAX_GAME_LEDS <= 16, 'a frame must stay small: ~7 ms per LED over Bluetooth');
   for (const t of targets) assert.deepEqual(f.find((l) => l.pos === t.pos), { pos: t.pos, ...t.color });
 });
 
-test('countdown lights one row in traffic-light colours, go flashes green, then the normal picture', () => {
+test('countdown lights every second LED of one row in traffic-light colours, go flashes green, then the normal picture', () => {
   const colour = (n) => { const f = composeWall(L, { fx: { kind: 'countdown', n }, hud: { top: { kind: 'bar', value: 1, color: { r: 0, g: 255, b: 0 } } } }); return { n: f.length, c: f[0] }; };
-  assert.ok(colour(3).n >= 24 && colour(3).n <= 25, 'one row'); assert.equal(colour(3).c.r, 255); assert.equal(colour(3).c.g, 0);
+  assert.ok(colour(3).n >= 12 && colour(3).n <= 13, 'every second LED of one row'); assert.equal(colour(3).c.r, 255); assert.equal(colour(3).c.g, 0);
   assert.ok(colour(2).c.g > 0 && colour(2).c.r === 255);
   const go = composeWall(L, { fx: { kind: 'go' } });
-  assert.ok(go.length >= 48 && go.length <= 49, 'middle and top row');
+  assert.ok(go.length >= 12 && go.length <= 13, 'every second LED of the middle row');
   assert.ok(go.every((l) => l.g === 255 && l.r === 0));
   assert.ok(GO_MS > 300);
 });
@@ -94,7 +98,7 @@ test('sweep runs a row at a time from the top and hands over to the normal pictu
   const red = { r: 255, g: 0, b: 0 };
   const at = (t) => composeWall(L, { fx: { kind: 'sweep', color: red, t }, hud: { bottom: { kind: 'ticks', count: 3 } } });
   const early = at(0.001);
-  assert.deepEqual(new Set(early.map((l) => l.pos)), posOf(L.rows[0]), 'first row at the start');
+  assert.deepEqual(new Set(early.map((l) => l.pos)), posOf(even(L.rows[0])), 'first row (every second LED) at the start');
   const later = at(0.5), idx = L.rows.findIndex((r) => r.some((l) => l.pos === later[0].pos));
   assert.ok(idx > 0, 'moves down');
   assert.ok(later.every((l) => l.r === 255 && l.g === 0));
@@ -109,7 +113,7 @@ test('without a layout only the target LEDs are returned', () => {
 
 test('priority on one LED: effect > flash > hand/foot > target > zone > status strip', () => {
   const c = (n) => ({ r: n, g: n, b: n });
-  const pos = L.middle[5].pos, z = [{ x0: 0, x1: 5000, y0: L.middle[5].y - 3, y1: L.middle[5].y + 3, color: c(10) }];
+  const pos = L.middle[4].pos, z = [{ x0: 0, x1: 5000, y0: L.middle[4].y - 3, y1: L.middle[4].y + 3, color: c(10) }];
   const at = (parts) => composeWall(L, parts).find((l) => l.pos === pos)?.r;
   assert.equal(at({ zones: z }), 10);
   assert.equal(at({ zones: z, holdLeds: [{ pos, color: c(20) }] }), 20);
@@ -120,11 +124,11 @@ test('priority on one LED: effect > flash > hand/foot > target > zone > status s
 
 test('the status strips are complete even when obstacles use up the cap; limbs on a strip hold are not drawn', () => {
   const red = { r: 255, g: 0, b: 0 };
-  const hud = { top: { kind: 'bar', value: 0.5, color: { r: 0, g: 255, b: 0 } }, left: { kind: 'count', n: 3, color: { r: 0, g: 0, b: 255 } }, bottom: { kind: 'ticks', count: 10 } };
+  const hud = { top: { kind: 'bar', value: 0.5, color: { r: 0, g: 255, b: 0 } }, left: { kind: 'count', n: 3, color: { r: 0, g: 0, b: 255 } }, bottom: { kind: 'ticks', count: 3 } };
   const everything = [{ x0: 0, x1: 5000, y0: 0, y1: 5000, color: red }];
   const f = composeWall(L, { zones: everything, hud, limbLeds: [{ pos: L.top[4].pos, color: { r: 0, g: 255, b: 255 } }, { pos: L.middle[3].pos, color: { r: 0, g: 255, b: 255 } }] });
-  assert.equal(f.length, MAX_GAME_LEDS);
-  const stripPos = [...L.top.filter((_, i) => i % 2 === 0).slice(0, 6), ...L.left.slice(0, 3), ...L.bottom.filter((_, i) => i % 2 === 0).slice(0, 10)].map((l) => l.pos);
+  assert.equal(f.length, MAX_GAME_LEDS + 12);
+  const stripPos = [...even(L.top).slice(0, 6), ...L.left.slice(0, 3), ...even(L.bottom).slice(0, 3)].map((l) => l.pos);
   for (const pos of stripPos) assert.ok(f.some((l) => l.pos === pos), `strip LED ${pos} missing`);
   const topLed = f.find((l) => l.pos === L.top[4].pos);
   assert.deepEqual([topLed.r, topLed.g, topLed.b], [0, 255, 0], 'the strip colour, not the limb colour');
@@ -136,7 +140,7 @@ test('even completely full status strips leave room for targets and limbs', () =
   const full = { top: { kind: 'bar', value: 1, color: { r: 0, g: 255, b: 0 } }, left: { kind: 'bar', value: 1, color: { r: 0, g: 0, b: 255 } }, bottom: { kind: 'ticks', count: 24 } };
   const targets = L.middle.slice(2, 8).map((l) => ({ pos: l.pos, color: { r: 255, g: 200, b: 0 } }));
   const f = composeWall(L, { holdLeds: targets, hud: full });
-  assert.ok(f.length <= MAX_GAME_LEDS);
+  assert.ok(f.length <= MAX_GAME_LEDS + MAX_HUD_LEDS);
   for (const t of targets) assert.ok(f.some((l) => l.pos === t.pos), 'target kept');
 });
 
@@ -152,7 +156,7 @@ test('body: the stick figure is dim, a figure LED inside an obstacle shows the o
   const redOnly = f.filter((l) => l.r === 255 && l.g === 0 && l.b === 0);
   assert.ok(redOnly.length >= 1, 'the rest of the obstacle is red');
   assert.equal(composeWall(L, { body: { leds: L.top.map((l) => l.pos), color: dim } }).length, 0, 'the figure never paints the status strips');
-  const hudOff = composeWall(L, { body: { leds: L.top.map((l) => l.pos), color: dim } }, { hudOn: false });
+  const hudOff = composeWall(L, { body: { leds: L.top.map((l) => l.pos), color: dim } }, { hudOn: false, ...BIG });
   assert.equal(hudOff.length, 24, 'but may when the strips are off');
 });
 
@@ -163,8 +167,17 @@ test('marks light every LED within their radius, with target priority; the lost 
   assert.deepEqual([hit.r, hit.g, hit.b], [255, 0, 255], 'the mark wins over the zone');
   assert.ok(f.filter((l) => l.b === 255).length >= 1);
   const lost = composeWall(L, { fx: { kind: 'lost' }, marks: [mark] });
-  assert.ok(lost.length >= 24 && lost.length <= 25);
+  assert.ok(lost.length >= 12 && lost.length <= 13);
   assert.ok(lost.every((l) => l.r === 120 && l.g === 50 && l.b === 0));
+});
+
+test('a mark with one:true lights only the LED nearest its centre, even on a held hold', () => {
+  const c = L.middle[6], col = { r: 255, g: 0, b: 255 };
+  const mark = { x: c.x + 5, y: c.y + 5, r: 60, color: col, one: true };
+  const f = composeWall(L, { marks: [mark], limbLeds: [{ pos: c.pos, color: { r: 0, g: 255, b: 255 } }] });
+  assert.deepEqual(f.filter((l) => l.r === 255 && l.b === 255).map((l) => l.pos), [c.pos], 'one LED, the nearest, over the limb colour');
+  assert.equal(composeWall(L, { marks: [{ ...mark, r: 60 }] }).length, 1);
+  assert.equal(composeWall(L, { marks: [{ ...mark, x: -500, r: 20 }] }).length, 0, 'nothing within r: nothing lit');
 });
 
 test('layout exposes the LED spacing in px', () => {
@@ -179,8 +192,8 @@ test('announced rows (soft zones) never show the touching colour and give way to
   for (const pos of figure) { const l = f.find((x) => x.pos === pos); assert.deepEqual([l.r, l.g, l.b], [0, 48, 150], 'the figure keeps its colour inside an announced row'); }
   // a full frame: lots of hard zone, the figure, lots of soft zone -> the figure is complete, the soft rows are cut
   const many = L.rows.slice(2, 22).flatMap((r) => r.slice(2, 14));
-  const wide = composeWall(L, { zones: [{ x0: 0, x1: 5000, y0: L.rows[12][0].y - 15, y1: L.rows[12][0].y + 15, color: red }, { x0: 0, x1: 5000, y0: 0, y1: 5000, color: warn, soft: true }], body: { leds: many.slice(0, 30).map((l) => l.pos), color: dim, overlapColor: yellow } });
-  assert.equal(wide.length, MAX_GAME_LEDS);
+  const wide = composeWall(L, { zones: [{ x0: 0, x1: 5000, y0: L.rows[12][0].y - 15, y1: L.rows[12][0].y + 15, color: red }, { x0: 0, x1: 5000, y0: 0, y1: 5000, color: warn, soft: true }], body: { leds: many.slice(0, 30).map((l) => l.pos), color: dim, overlapColor: yellow } }, { cap: 72 });
+  assert.equal(wide.length, 72);
   const bodyLit = wide.filter((l) => l.r === 0 && l.g === 48 && l.b === 150).length + wide.filter((l) => l.r === 255 && l.g === 255 && l.b === 0).length;
   assert.ok(bodyLit >= 28, `the figure is drawn almost completely (${bodyLit} of 30)`);
 });

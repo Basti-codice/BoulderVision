@@ -14,6 +14,8 @@ import { gameSoundEvents, resultText } from '../game/sound.js';
 
 const BEST_KEY = 'bv.game.best';
 const OPTS_KEY = 'bv.game.opts';
+/** Settings saved before version 2 had the status strips on by default: they cost too much Bluetooth time, so those start off. */
+const OPTS_VERSION = 2;
 const UI_INTERVAL_MS = 200;      // how often the screen HUD state is refreshed
 const MIN_PLAYABLE_HOLDS = 8;
 const NO_CONTACTS = { LH: null, RH: null, LF: null, RF: null };
@@ -48,7 +50,7 @@ export class GamesController {
     } catch { /* corrupt storage: start fresh */ }
     const difficulty = OPTIONS.difficulty.choices.some((c) => c.id === opts.difficulty) ? opts.difficulty : a.s.game.opts.difficulty;
     const def = a.s.game.opts;
-    a.set({ game: { ...a.s.game, best, opts: { difficulty, hud: opts.hud ?? def.hud, limbs: opts.limbs ?? def.limbs ?? true, sound: opts.sound ?? def.sound, volume: Number.isFinite(opts.volume) ? Math.min(1, Math.max(0, opts.volume)) : def.volume } } });
+    a.set({ game: { ...a.s.game, best, opts: { difficulty, hud: opts.v >= OPTS_VERSION ? opts.hud ?? def.hud : def.hud, limbs: opts.limbs ?? def.limbs ?? true, sound: opts.sound ?? def.sound, volume: Number.isFinite(opts.volume) ? Math.min(1, Math.max(0, opts.volume)) : def.volume } } });
     this._applySound();
   }
 
@@ -65,7 +67,7 @@ export class GamesController {
     if (patch.hud !== undefined) opts.hud = !!patch.hud;
     if (patch.limbs !== undefined) opts.limbs = !!patch.limbs;
     a.set({ game: { ...a.s.game, opts } });
-    try { localStorage.setItem(OPTS_KEY, JSON.stringify(opts)); } catch { /* storage unavailable */ }
+    try { localStorage.setItem(OPTS_KEY, JSON.stringify({ ...opts, v: OPTS_VERSION })); } catch { /* storage unavailable */ }
     this._applySound();
     if (opts.sound && a.sound) { a.sound.unlock(); if (patch.sound) a.sound.play('tick'); } // a sample beep when it is switched on (also unlocks audio)
   }
@@ -214,7 +216,7 @@ export class GamesController {
     st.frames++; st.leds += leds; if (body) st.seen++;
     if (now - st.at < GAME_LOG_MS) return;
     const m = (k) => { const v = a.meter?.stats(k); return v ? Math.round(v.median) : null; };
-    a.log('game', { id: a.s.game.current, poseFps: a.s.live.fps, bodySeenPct: Math.round((100 * st.seen) / st.frames), ledsPerFrame: Math.round(st.leds / st.frames), ledFrameMs: m('ledFrame'), ledWriteMs: m('ledWrite'), poseMs: m('pose'), throttled: a.s.health?.throttled ?? null, state: a.game?.state?.(now) });
+    a.log('game', { id: a.s.game.current, poseFps: a.s.live.fps, bodySeenPct: Math.round((100 * st.seen) / st.frames), ledsPerFrame: Math.round(st.leds / st.frames), ledFrameMs: m('ledFrame'), ledWriteMs: m('ledWrite'), ble: a.board?.diag ?? null, poseMs: m('pose'), throttled: a.s.health?.throttled ?? null, state: a.game?.state?.(now) });
     this._stats = { at: now, frames: 0, seen: 0, leds: 0 };
   }
 
