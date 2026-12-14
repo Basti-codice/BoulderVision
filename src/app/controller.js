@@ -82,7 +82,11 @@ class App {
     this.profile = resolveProfile('auto');
     this.sound = new Sound(); this.throttle = new ThrottleWatch();
     if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && this.s.live.running) this._holdScreen(true); });
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.s.live.running) this._holdScreen(true);
+        // the screen went off or another app came up: camera and pose stop. A game pauses itself on the gap; this is for the log.
+        if (this.game) this.log('game', { page: document.visibilityState, wakeLock: !!this._wakeLock });
+      });
       document.addEventListener('fullscreenchange', () => this.set({ fullscreen: !!document.fullscreenElement }));
     }
   }
@@ -1532,11 +1536,11 @@ class App {
    * Send a complete LED state to the board. Latest wins: while a frame is in flight only the newest pending state is kept,
    * so a slow Bluetooth link never builds up a queue and identical frames are not resent.
    */
-  async _pushLeds(leds) {
+  async _pushLeds(leds, { poseT = null } = {}) {
     if (!this.board?.connected) return;
     const sig = leds.map((l) => `${l.pos}:${l.r},${l.g},${l.b}`).sort().join('|');
     if (sig === this._ledSig && !this._ledNext) return;
-    this._ledNext = { leds, sig, at: performance.now() };
+    this._ledNext = { leds, sig, at: performance.now(), poseT };
     if (this._ledBusy) return;
     this._ledBusy = true;
     try {
@@ -1544,13 +1548,14 @@ class App {
         // at most one frame per LED_MIN_GAP_MS: changes in between are merged into the next frame (latest wins)
         const wait = (this._ledSentAt ?? -Infinity) + LED_MIN_GAP_MS - performance.now();
         if (wait > 0) await sleep(wait);
-        const { leds: next, sig: nextSig, at } = this._ledNext;
+        const { leds: next, sig: nextSig, at, poseT: pt } = this._ledNext;
         this._ledSentAt = performance.now();
         this._ledNext = null;
         await this.board.setLeds(next);
         this._ledSig = nextSig;
         this.meter.add('ledFrame', performance.now() - at);
         this.meter.add('ledWrite', this.board.lastMs);
+        if (Number.isFinite(pt) && pt > 0) this.meter.add('e2e', performance.now() - pt); // pose frame -> LEDs on the board
       }
     } catch (e) { this.log('led', `update failed: ${e.message}`); }
     finally { this._ledBusy = false; }
