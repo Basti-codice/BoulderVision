@@ -10,7 +10,7 @@ import { WallTest } from '../game/walltest.js';
 import { buildLayout, composeWall, isReserved } from '../game/wallhud.js';
 import { LIMB_COLORS } from '../outputs/sinks.js';
 import { rng } from '../core/rng.js';
-import { gameSoundEvents, gameSpeech, resultText } from '../game/sound.js';
+import { gameSoundEvents, gameSpeech, resultText, SPEECH_REPEAT_MS } from '../game/sound.js';
 
 const BEST_KEY = 'bv.game.best';
 const OPTS_KEY = 'bv.game.opts';
@@ -202,9 +202,9 @@ export class GamesController {
   _sounds(g, st) {
     const a = this.app, id = a.s.game.current, events = gameSoundEvents(this.prevState, st, { id, record: g.record });
     const lang = (typeof navigator !== 'undefined' && navigator.language) || 'en', now = performance.now();
+    // a problem that flickers (fps around the limit) must not be said again and again: the same text waits SPEECH_REPEAT_MS
     const text = gameSpeech(this.prevState, st, lang, now - (this.saidAt ?? -Infinity));
-    if (text) { this.saidAt = now; setTimeout(() => a.sound?.say(text, lang), events.length ? 400 : 0); a.log('game', { said: st.problem || 'info', text }); } // after the beep
-    else if (!st.problem) this.saidAt = null;
+    if (text && !(text === this.saidText && now - this.saidAt < SPEECH_REPEAT_MS)) { this.saidAt = now; this.saidText = text; setTimeout(() => a.sound?.say(text, lang), events.length ? 400 : 0); a.log('game', { said: st.problem || 'info', text }); } // after the beep
     this.prevState = st;
     for (const e of events) a.sound?.play(e);
     if (!g.practice && (events.includes('over') || events.includes('record'))) {

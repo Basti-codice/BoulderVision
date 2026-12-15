@@ -59,8 +59,25 @@ test('board: chunking, safe diff updates, allOff', async () => {
   b.setKnownPositions([1, 2, 3]);
   await b.allOff();
   assert.deepEqual(frames.at(-2).leds, []); // clear frame
-  assert.deepEqual(frames.at(-1).leds.map((l) => l.pos), [1, 2, 3, 9]);
+  assert.deepEqual(frames.at(-1).leds.map((l) => l.pos), [9], 'only what we lit: not every known LED (that froze the wall ~20 s)');
   assert.equal(b.lit.size, 0);
+  const n = frames.length;
+  await b.allOff();
+  assert.equal(frames.length - n, 1, 'nothing lit: just the clear frame');
+});
+
+test('board: when the state is unknown (fresh connection, raw send) allOff blacks out every known LED once', async () => {
+  const frames = [];
+  const b = new AuroraBoard(new MockTransport((bytes) => frames.push(...decodeStream(bytes))));
+  b.setKnownPositions([1, 2, 3]);
+  await b.connect();
+  await b.allOff();
+  assert.deepEqual(frames.at(-1).leds.map((l) => l.pos), [1, 2, 3], 'after connecting: the board may show an earlier session');
+  await b.allOff();
+  assert.deepEqual(frames.at(-1).leds, [], 'afterwards known state: the clear frame is enough');
+  await b.sendRaw([{ pos: 7, color: 0x1c }]);
+  await b.allOff();
+  assert.deepEqual(frames.at(-1).leds.map((l) => l.pos), [1, 2, 3, 7]);
 });
 
 test('board: retries a failing chunk and slows down', async () => {

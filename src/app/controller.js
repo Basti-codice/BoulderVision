@@ -36,7 +36,8 @@ const SETTINGS_KEY = 'bv.settings';
 const MAX_SHOW_LEDS = 36;
 const MAX_PROBE_FRAMES = 40;       // per probing round: unusual boards must not turn the scan into an endless search
 const GAME_LED_INTERVAL_MS = 120;
-const LED_MIN_GAP_MS = 110;       // _pushLeds: at most ~9 frames per second to the board, however often the game changes  // minimum time between LED frames (Bluetooth is slow)
+const LED_MIN_GAP_MS = 110;
+const LED_PRIORITY_MS = 150;     // frame(): the pose waits at most this long for an LED frame on its way to the board       // _pushLeds: at most ~9 frames per second to the board, however often the game changes  // minimum time between LED frames (Bluetooth is slow)
 const ENDURANCE_LOG_MS = 60_000;   // live: one 'endurance' log line per minute (debug report)
 const WALL_SHOW_LEDS = 60;         // "show on the wall": LEDs per band (one Bluetooth message, safe current)
 const WALL_SHOW_MS = 3000;         // how long each band stays lit
@@ -134,7 +135,11 @@ class App {
     if (this.game) this.games.tick(now);
     // phone profile: a fixed pose rate below the maximum (sustainable without thermal throttling); the PC runs at frame rate
     const due = !this.profile.poseHz || now - this._lastPoseAt >= 1000 / this.profile.poseHz - 4;
-    if (fresh && due && this.tracking && this.engine && !this.poseBusy) { this._lastPoseAt = now; this._liveStep(now); }
+    // A pose blocks this thread for ~60-90 ms on a phone, and every Bluetooth packet of an LED frame waits behind it: a 2-packet
+    // frame took ~400 ms during a game instead of ~30 ms (wall test 2026-12-15). So the pose waits while a frame is on its way,
+    // at most LED_PRIORITY_MS, so that it can never starve.
+    const ledFirst = this._ledBusy && now - (this._ledSentAt ?? -Infinity) < LED_PRIORITY_MS;
+    if (fresh && due && !ledFirst && this.tracking && this.engine && !this.poseBusy) { this._lastPoseAt = now; this._liveStep(now); }
   }
 
   // ---------- geometry ----------
