@@ -221,7 +221,7 @@ export class AuroraBoard extends EventTarget {
   /** Connect; with `device` (from getDevices) without the picker. */
   async connect(device = null) {
     this._status('connecting');
-    try { if (device) this.t.use(device); else await this.t.request(); await this.t.open(); this.lit = new Map(); this.delay = this.baseDelay; this.stale = false; this._status('connected'); }
+    try { if (device) this.t.use(device); else await this.t.request(); await this.t.open(); this.lit = new Map(); this.delay = this.baseDelay; this.stale = true; this._status('connected'); } // stale: it may still show an earlier session's LEDs
     catch (e) { this._status(this.t.device ? 'disconnected' : 'idle', e.message); throw e; }
   }
   /** Re-open the already selected device (no picker). */
@@ -313,11 +313,15 @@ export class AuroraBoard extends EventTarget {
     });
   }
 
-  /** Clear frame, then black entries for everything we know of (lit now, or from calibration). */
+  /**
+   * Clear frame, then black entries for the LEDs we lit. Only when the board state is unknown (fresh connection, after an
+   * error or a raw send) for every LED we know of: those ~500 black entries are ~75 Bluetooth writes, which froze the wall
+   * for ~20 s at every game start (wall test 2026-12-15).
+   */
   allOff() {
     return this._enqueue(async () => {
       await this._write(buildMessage([]));
-      const pos = new Set([...this.lit.keys(), ...this.known]);
+      const pos = new Set([...this.lit.keys(), ...(this.stale ? this.known : [])]);
       if (pos.size) await this._write(buildMessage([...pos].sort((a, b) => a - b).map((p) => ({ pos: p, r: 0, g: 0, b: 0 }))));
       this.lit = new Map(); this.stale = false;
     });
