@@ -1,7 +1,7 @@
 // Dodge (v3): red blocks fall down the wall, keep your body out of them.
 //
 // Built for a slow LED link and a climber who never looks at the phone:
-//   - the wall shows only what matters: blocks (red, a new one dim orange at the top), your hands (cyan) and feet (orange),
+//   - the wall shows only what matters: blocks (red, a new one violet at the top), your hands (cyan) and feet (orange),
 //     a body part inside a block (yellow). No status strips, no effects while playing. At most ~16 LEDs per frame.
 //   - the picture changes only on real events: blocks move in one common beat, a hand or foot LED only moves when the limb
 //     is clearly nearer to another LED (hysteresis), so pose jitter never costs a Bluetooth frame.
@@ -14,7 +14,7 @@
 /** Light colours, chosen to stay distinct on the board's 3-3-2 bit colours. */
 export const DODGE_COLORS = Object.freeze({
   block: { r: 255, g: 0, b: 0 },
-  warn: { r: 110, g: 40, b: 0 },          // a new block waiting at the top
+  warn: { r: 160, g: 0, b: 255 },         // a new block waiting at the top: violet (the old dim orange was not seen on the wall, and orange = feet)
   hit: { r: 255, g: 255, b: 255 },        // the block that just cost a life
   hand: { r: 0, g: 255, b: 255 },
   foot: { r: 255, g: 140, b: 0 },

@@ -51,7 +51,7 @@ export const COLORS = {
  */
 export const GAMES = [
   { id: 'coins', title: 'Coins', unit: 'points', options: ['difficulty'], blurb: 'Grab the lit coin holds with your hands. Quick grabs build a combo (up to x3). 60 seconds.' },
-  { id: 'dodge', title: 'Dodge', unit: 'seconds', noHud: true, options: ['difficulty'], blurb: 'Red blocks fall down the wall step by step; a new one waits dim orange at the top first. Keep your whole body out of them; gaps are always wide enough. Your hands light cyan, your feet orange, yellow = touching a block. It starts once the camera sees you (one dim dot in the middle), then 3-2-1. Corners amber: the game waits.' },
+  { id: 'dodge', title: 'Dodge', unit: 'seconds', noHud: true, options: ['difficulty'], blurb: 'Red blocks fall down the wall step by step; a new one waits violet at the top first. Keep your whole body out of them; gaps are always wide enough. Your hands light cyan, your feet orange, yellow = touching a block. It starts once the camera sees you (one dim dot in the middle), then 3-2-1. Corners amber: the game waits.' },
   { id: 'chaser', title: 'Chaser', unit: 'seconds', options: ['difficulty'], blurb: 'A purple light hunts you across the wall and gets faster. Keep your whole body away from it; grab the green hold to freeze it for a few seconds.' },
 ];
 /** Settings a game can ask for (GAMES[].options); the Games area draws them. */
