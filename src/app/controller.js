@@ -45,7 +45,7 @@ const WALL_SHOW_MS = 3000;         // how long each band stays lit
 export const store = createStore({
   ready: false, profiles: [], profileId: null, profileName: 'My wall', saved: true,
   kilter: false, mode: 'setup', step: 'camera', demo: false,
-  device: { choice: 'auto', id: 'pc' }, fullscreen: false, update: false, health: { battery: null, charging: true, throttled: false }, wallShow: { running: false, band: 0, bands: 0 },
+  device: { choice: 'auto', id: 'pc' }, fullscreen: false, keepAwake: false, awake: false, update: false, health: { battery: null, charging: true, throttled: false }, wallShow: { running: false, band: 0, bands: 0 },
   wall: { wm: 3.6, hm: 3.6 }, corners: null, fixedCamera: false,
   cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', lens: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
   holds: [], tool: 'select', selected: null, numbering: 'rows', numberStart: 1, canUndo: false, canRedo: false,
@@ -84,7 +84,7 @@ class App {
     this.sound = new Sound(); this.throttle = new ThrottleWatch();
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && this.s.live.running) this._holdScreen(true);
+        if (document.visibilityState === 'visible' && (this.s.live.running || this.s.keepAwake)) this._holdScreen(true); // the browser drops the lock when the page is hidden
         // the screen went off or another app came up: camera and pose stop. A game pauses itself on the gap; this is for the log.
         if (this.game) this.log('game', { page: document.visibilityState, wakeLock: !!this._wakeLock });
       });
@@ -108,7 +108,9 @@ class App {
       cam: { ...this.s.cam, res: st.res || prof.camRes, deviceId: st.deviceId || '', lens: st.lens ?? (prof.id === 'mobile' ? 'back' : '') },
       live: { ...this.s.live, screen: st.screen || prof.screen, tolCm: st.tolCm ?? 2.5, facing: st.facing || 'wall', variant: st.variant || 'auto', footUp: st.footUp ?? 0, handUp: st.handUp ?? 0, parallax: st.parallax ?? 0, contact: sanitizeContact(st.contact) },
       outputs: { ...this.s.outputs, ws: { ...this.s.outputs.ws, url: st.wsUrl || this.s.outputs.ws.url } },
+      keepAwake: st.keepAwake ?? prof.id === 'mobile',
     });
+    if (this.s.keepAwake) this._holdScreen(true);
     this.games.load();
     try { this.set({ profiles: await profiles.listProfiles() }); } catch (e) { console.warn('profiles unavailable', e); }
     const last = localStorage.getItem('bv.lastProfile');
@@ -125,7 +127,7 @@ class App {
   }
   saveSettings() {
     const { cam, live, outputs } = this.s;
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ device: this.s.device.choice, res: cam.res, deviceId: cam.deviceId, lens: cam.lens, screen: live.screen, tolCm: live.tolCm, facing: live.facing, variant: live.variant, footUp: live.footUp, handUp: live.handUp, parallax: live.parallax, contact: live.contact, wsUrl: outputs.ws.url }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ device: this.s.device.choice, res: cam.res, deviceId: cam.deviceId, lens: cam.lens, screen: live.screen, tolCm: live.tolCm, facing: live.facing, variant: live.variant, footUp: live.footUp, handUp: live.handUp, parallax: live.parallax, contact: live.contact, wsUrl: outputs.ws.url, keepAwake: this.s.keepAwake }));
   }
 
   // ---------- main loop ----------
@@ -278,13 +280,27 @@ class App {
   }
   /** Load the new version (reloads the page): never while tracking, so a session is never cut. */
   applyUpdate() { if (this.s.live.running) { this.toast('Stop tracking first, then update.'); return; } applyUpdate(); }
-  /** Keep the display on while tracking (Android stops the camera when it goes off). */
+  /**
+   * Keep the display on: while tracking on a phone (Android stops the camera when it goes off) and always while the
+   * "Screen stays on" switch is on. `on` false only lets go when neither wants it.
+   */
   async _holdScreen(on) {
+    const want = on || this.s.keepAwake;
     try {
-      if (on && this.profile.wakeLock && navigator.wakeLock && !this._wakeLock) { this._wakeLock = await navigator.wakeLock.request('screen'); this._wakeLock.addEventListener?.('release', () => { this._wakeLock = null; }); }
-      else if (!on && this._wakeLock) { const w = this._wakeLock; this._wakeLock = null; await w.release(); }
+      if (want && navigator.wakeLock && !this._wakeLock && (this.s.keepAwake || this.profile.wakeLock)) {
+        this._wakeLock = await navigator.wakeLock.request('screen');
+        this._wakeLock.addEventListener?.('release', () => { this._wakeLock = null; this.set({ awake: false }); });
+      } else if (!want && this._wakeLock) { const w = this._wakeLock; this._wakeLock = null; await w.release(); }
     } catch (e) { this.log('device', `wake lock: ${e.message}`); }
-    if (on) this._lockOrientation(true); else this._lockOrientation(false);
+    this.set({ awake: !!this._wakeLock });
+    if (on) this._lockOrientation(true); else if (!this.s.live.running) this._lockOrientation(false);
+  }
+  /** The "Screen stays on" switch (saved). */
+  async setKeepAwake(on) {
+    this.set({ keepAwake: !!on }); this.saveSettings();
+    if (on && !navigator.wakeLock) this.toast('This browser cannot keep the screen on. Set a longer screen timeout in the phone settings.', 'error');
+    await this._holdScreen(this.s.live.running && this.profile.wakeLock);
+    this.log('device', { keepAwake: !!on, held: !!this._wakeLock });
   }
   /** A turn of the phone would change the frame size and break the calibration: freeze the current orientation (fullscreen only). */
   async _lockOrientation(on) {

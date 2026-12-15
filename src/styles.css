@@ -209,3 +209,4 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .dpad { display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 52px); gap: 6px; justify-content: center; touch-action: none; user-select: none; -webkit-user-select: none; }
 .dpad .nudge { font-size: 22px; padding: 0; touch-action: none; }
 .dpad .up { grid-area: 1 / 2; } .dpad .left { grid-area: 2 / 1; } .dpad .right { grid-area: 2 / 3; } .dpad .down { grid-area: 3 / 2; }
+.btn.ghost.on { color: var(--ok); border-color: var(--ok); }

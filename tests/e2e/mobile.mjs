@@ -145,6 +145,16 @@ await shot('08-offline');
 const DIST = process.env.DIST || './dist';
 const stored = await page.evaluate(async () => { for (const k of await caches.keys()) { const c = await caches.open(k); for (const r of await c.keys()) if (r.url.includes('precache.json')) return true; } return false; });
 check('version list is not stored by the service worker', !stored);
+
+// "Screen stays on": on by default on a phone, a header button switches it, the choice is saved
+const awake = await page.evaluate(async () => {
+  const a = window.__bv, before = a.s.keepAwake, btn = [...document.querySelectorAll('header button')].find((b) => /Screen/.test(b.textContent));
+  btn?.click(); await new Promise((r) => setTimeout(r, 300));
+  const off = { keep: a.s.keepAwake, saved: JSON.parse(localStorage.getItem('bv.settings')).keepAwake, label: btn?.textContent };
+  btn?.click(); await new Promise((r) => setTimeout(r, 300));
+  return { before, off, after: a.s.keepAwake, label: btn?.textContent };
+});
+check('screen-on button: on by default on a phone, switches off and on, saved', awake.before === true && awake.off.keep === false && awake.off.saved === false && awake.after === true && /Screen/.test(awake.label), JSON.stringify(awake));
 if (fs.existsSync(`${DIST}/precache.json`)) {
   const orig = fs.readFileSync(`${DIST}/precache.json`, 'utf8');
   fs.writeFileSync(`${DIST}/precache.json`, JSON.stringify({ ...JSON.parse(orig), version: 'e2e-next' }));
