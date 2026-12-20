@@ -75,6 +75,8 @@ export class Stage {
   fit() { this.views.raw.user = this.views.wall.user = false; }
   toContent(v, x, y) { return [(x - v.tx) / v.k, (y - v.ty) / v.k]; }
   toScreen(v, x, y) { return [x * v.k + v.tx, y * v.k + v.ty]; }
+  /** Where a corner handle is drawn and grabbed: the true spot, or the nearest point inside the canvas when the corner lies outside the picture (catalogue boards). */
+  handleAt(v, x, y) { const [sx, sy] = this.toScreen(v, x, y), m = 14; return [clamp(sx, m, this.w - m), clamp(sy, m, this.h - m), sx < m || sx > this.w - m || sy < m || sy > this.h - m]; }
   pos(e) { const r = this.el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
 
   /**
@@ -195,9 +197,9 @@ export class Stage {
     }
     ctx.beginPath(); P.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath();
     ctx.fillStyle = 'rgba(56,189,248,.07)'; ctx.fill(); ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2; ctx.stroke();
-    P.forEach(([x, y], i) => {
-      const sel = (s.ui.corner ?? this.selCorner) === i;
-      ctx.beginPath(); ctx.arc(x, y, sel ? 10 : 8, 0, 7); ctx.fillStyle = sel ? '#ffb020' : '#0d1013'; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = sel ? '#fff' : '#38bdf8'; ctx.stroke();
+    c.forEach((q, i) => {
+      const [x, y, out] = this.handleAt(v, q[0], q[1]), sel = (s.ui.corner ?? this.selCorner) === i;
+      ctx.beginPath(); ctx.arc(x, y, sel ? 10 : 8, 0, 7); if (out) ctx.setLineDash([3, 3]); // dashed: this corner is outside the picture, the handle sits at the edge ctx.fillStyle = sel ? '#ffb020' : '#0d1013'; ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = sel ? '#fff' : '#38bdf8'; ctx.stroke(); ctx.setLineDash([]);
       ctx.fillStyle = '#e8edf2'; ctx.font = '600 11px system-ui'; ctx.fillText(CORNER_NAMES[i], x + (i % 3 === 0 ? -26 : 14), y + (i < 2 ? -12 : 20));
     });
     ctx.restore();
@@ -384,7 +386,7 @@ export class Stage {
     if (pan) { this.drag = { type: 'pan', last: p, mode }; return; }
     if (mode === 'raw' && s.step === 'align' && s.corners) {
       let best = -1, bd = 18;
-      s.corners.forEach(([x, y], i) => { const [sx, sy] = this.toScreen(v, x, y), d = Math.hypot(sx - p.x, sy - p.y); if (d < bd) { bd = d; best = i; } });
+      s.corners.forEach(([x, y], i) => { const [sx, sy] = this.handleAt(v, x, y), d = Math.hypot(sx - p.x, sy - p.y); if (d < bd) { bd = d; best = i; } });
       if (best >= 0) { this.selCorner = best; app.selectCorner(best); this.drag = { type: 'corner', i: best }; return; }
       this.drag = { type: 'pan', last: p, mode }; return;
     }
@@ -397,7 +399,8 @@ export class Stage {
           for (let i = 0; i < sel.poly.length; i++) { const [sx, sy] = this.toScreen(v, ...sel.poly[i]); if (Math.hypot(sx - p.x, sy - p.y) < 10) { this.drag = { type: 'vertex', id: sel.id, i, moved: false }; return; } }
         }
         const hit = app.hitTest(wx, wy);
-        if (hit) { app.select(hit.id); this.drag = { type: 'move', id: hit.id, last: [wx, wy], moved: false }; }
+        if (hit?.source === 'catalog') { app.tapHold(hit.id); this.drag = { type: 'pan', last: p, mode }; }
+        else if (hit) { app.select(hit.id); this.drag = { type: 'move', id: hit.id, last: [wx, wy], moved: false }; }
         else { app.select(null); this.drag = { type: 'pan', last: p, mode }; }
       } else { this.drag = { type: 'region', a: p, tool: s.tool }; this.rect = { a: p, b: p }; }
     } else if (s.mode === 'setup' && s.step === 'board') {
@@ -414,7 +417,7 @@ export class Stage {
     const app = this.app;
     if (mode === 'raw' && s.mode === 'setup' && s.step === 'align' && s.corners) {
       let best = -1, bd = 34;
-      s.corners.forEach(([x, y], i) => { const [sx, sy] = this.toScreen(v, x, y), d = Math.hypot(sx - p.x, sy - p.y); if (d < bd) { bd = d; best = i; } });
+      s.corners.forEach(([x, y], i) => { const [sx, sy] = this.handleAt(v, x, y), d = Math.hypot(sx - p.x, sy - p.y); if (d < bd) { bd = d; best = i; } });
       if (best < 0) { this.drag = { type: 'pan', last: p, mode }; return true; }
       // the finger covers the corner: the magnifier above it shows where it really is
       this.selCorner = best; app.selectCorner(best); this.drag = { type: 'corner', i: best }; this.loupe = { p };
@@ -442,7 +445,7 @@ export class Stage {
     const app = this.app;
     if (mode !== 'wall' || !v) return;
     const [wx, wy] = this.toContent(v, d.a.x, d.a.y);
-    if (d.tool === 'select') { app.select(d.id); if (d.id != null) this._buzz(8); }
+    if (d.tool === 'select') { app.tapHold(d.id); if (d.id != null) this._buzz(8); }
     else if (d.tool === 'add') { const n = app.holds.length; app.addAt(wx, wy); if (app.holds.length !== n) this._buzz(); }
     else if (d.tool === 'remove') { const h = this._hitNear(v, d.a, 24); if (h) { app.removeIds([h.id]); this._buzz(); } }
     else if (d.tool === 'board') {
@@ -475,14 +478,14 @@ export class Stage {
     const d = this.drag;
     if (!d) {
       if (mode === 'wall' && s.mode === 'setup' && (s.step === 'holds' || s.step === 'board')) { const [wx, wy] = this.toContent(v, p.x, p.y), h = app.hitTest(wx, wy); this.hover = h?.id ?? null; this.el.style.cursor = s.step === 'board' ? (h ? 'pointer' : 'default') : s.tool === 'select' ? (h ? 'move' : 'grab') : 'crosshair'; }
-      else if (mode === 'raw' && s.step === 'align' && s.corners) { const near = s.corners.some(([x, y]) => { const [sx, sy] = this.toScreen(v, x, y); return Math.hypot(sx - p.x, sy - p.y) < 18; }); this.el.style.cursor = near ? 'pointer' : 'grab'; }
+      else if (mode === 'raw' && s.step === 'align' && s.corners) { const near = s.corners.some(([x, y]) => { const [sx, sy] = this.handleAt(v, x, y); return Math.hypot(sx - p.x, sy - p.y) < 18; }); this.el.style.cursor = near ? 'pointer' : 'grab'; }
       else this.el.style.cursor = 'default';
       return;
     }
     if (d.type === 'pan') { const vv = this.view(d.mode); vv.tx += p.x - d.last.x; vv.ty += p.y - d.last.y; vv.user = true; d.last = p; }
     else if (d.type === 'corner') {
       const [ix, iy] = this.toContent(v, p.x, p.y), W = app.source.width, H = app.source.height;
-      const c = s.corners.map((q) => q.slice()); c[d.i] = [clamp(ix, 0, W), clamp(iy, 0, H)]; app.setCorners(c, { save: false }); d.moved = true;
+      const c = s.corners.map((q) => q.slice()); c[d.i] = [clamp(ix, -W, 2 * W), clamp(iy, -H, 2 * H)]; app.setCorners(c, { save: false }); d.moved = true;
     } else if (d.type === 'vertex') { const [wx, wy] = this.toContent(v, p.x, p.y); app.editHold(d.id, (h) => { h.poly[d.i] = [wx, wy]; }); d.moved = true; }
     else if (d.type === 'move') { const [wx, wy] = this.toContent(v, p.x, p.y), dx = wx - d.last[0], dy = wy - d.last[1]; if (Math.hypot(dx, dy) > 0) { app.editHold(d.id, (h) => { h.poly = h.poly.map(([x, y]) => [x + dx, y + dy]); }); d.last = [wx, wy]; d.moved = true; } }
     else if (d.type === 'region') this.rect.b = p;
