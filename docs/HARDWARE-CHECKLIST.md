@@ -34,6 +34,15 @@ real climber while this was written. Go through this list once and note anything
 * If contacts flicker, raise *Contact tolerance* a little. If hands seem to touch holds they only pass, lower it.
 * If the frame rate is low (< 15 fps), choose *Lite* or *Full* instead of *Heavy*.
 
+## Board data (catalogue) on the wall
+
+Import the board pack in the Board step, connect the board, start the camera, press **Recognise this board** (about 10 s of
+blinking, keep people out of the picture). Check: the card shows the right model and size ("Kilter Homewall 10x12 Full Ride"),
+"aligned on N LEDs, error X cm" (error should be 1-2 cm, N 40-60); the green outline in Holds sits on the real holds;
+Go live lights the hold the hand is on. Then check the sets chip (switch Auxiliary off: only mainline holds count) and tap a
+hold that is not mounted (it turns dashed and stops counting). If recognition fails, save the debug report (the 'align' log
+has every blink frame and the fit of each candidate) and try *Choose board manually*.
+
 ## When something is off
 
 Press **Save debug report** (bottom of the left panel) right after the problem and keep the file. It contains the frame
