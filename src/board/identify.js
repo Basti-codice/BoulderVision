@@ -10,12 +10,12 @@ import { applyH, invert3 } from '../core/geometry.js';
 import { boxMean } from '../cv/ledmap.js';
 
 export const MIN_GAP_CM = 25;
-export const MAX_PER_FRAME = 18;
+export const MAX_PER_FRAME = 24;
 export const ACCEPT = { minInliers: 8, maxRmsCm: 3, inlierCm: 4, missingWeight: 0.3, extraWeight: 1, minMargin: 3, marginFrac: 0.2 };
 
 const choose = (n, k) => { let r = 1; for (let i = 1; i <= k; i++) r = (r * (n - k + i)) / i; return Math.round(r); };
 
-/** Smallest B with enough constant-weight codes (weight B/2) for n LEDs: 18 LEDs -> B 6 (20 codes of weight 3). */
+/** Smallest B with enough constant-weight codes (weight B/2) for n LEDs: 24 LEDs -> B 7 (35 codes of weight 3). */
 export function codeLength(n) { let B = 2; while (choose(B, B >> 1) < n) B++; return B; }
 
 /** The first n codes of length B and weight B/2 as bit masks (bit k = lit in code frame k). */
@@ -27,12 +27,31 @@ export function codes(n, B) {
 
 const cmLeds = (c) => c.leds.map((l) => ({ pos: l.pos, x: l.x / c.pxPerCm, y: l.y / c.pxPerCm }));
 
-/** Do two LED maps describe the same layout (two boards of one model)? Most common positions fit one homography at ~1 cm. */
-export function sameLayout(a, b) {
+/** How well two LED maps agree: most common positions fit one homography at ~1 cm. {common, inliers, rms (cm)} or null when they share too little. */
+export function layoutFit(a, b) {
   const ma = new Map(cmLeds(a).map((l) => [l.pos, l])), pr = cmLeds(b).filter((l) => ma.has(l.pos));
-  if (pr.length < 8 || pr.length < 0.5 * Math.min(a.leds.length, b.leds.length)) return false;
+  if (pr.length < 8 || pr.length < 0.5 * Math.min(a.leds.length, b.leds.length)) return null;
   const fit = ransacHomography(pr.map((l) => [l.x, l.y]), pr.map((l) => [ma.get(l.pos).x, ma.get(l.pos).y]), { thresh: 3, iters: 200, seed: 3, minInliers: 8 });
-  return !!fit && fit.inliers.length >= 0.8 * pr.length;
+  return fit ? { common: pr.length, inliers: fit.inliers.length, rms: fit.rms } : null;
+}
+/** Do two LED maps describe the same layout (two boards of one model)? */
+export function sameLayout(a, b) { const f = layoutFit(a, b); return !!f && f.inliers >= 0.8 * f.common; }
+
+/**
+ * Candidates from two sources. A saved profile whose LED map is the same layout as a catalogue board is that board: the catalogue
+ * candidate wins (exact geometry, all LEDs) and carries `profiles` ([{id, name}], best fit first; two gym boards of one model give
+ * two), so a profile and its catalogue board are never "ambiguous". Profiles that match no catalogue board stay candidates.
+ */
+export function mergeCandidates(profiles, catalog) {
+  const attached = new Map(), rest = [];
+  for (const p of profiles) {
+    let best = null;
+    for (const c of catalog) { const f = layoutFit(c, p); if (f && f.inliers >= 0.8 * f.common && (!best || f.inliers - f.rms > best.score)) best = { c, score: f.inliers - f.rms }; }
+    if (!best) { rest.push(p); continue; }
+    if (!attached.has(best.c.key)) attached.set(best.c.key, []);
+    attached.get(best.c.key).push({ id: p.key, name: p.name, score: best.score });
+  }
+  return [...catalog.map((c) => (attached.has(c.key) ? { ...c, profiles: attached.get(c.key).sort((a, b) => b.score - a.score).map(({ id, name }) => ({ id, name })) } : c)), ...rest];
 }
 
 /**

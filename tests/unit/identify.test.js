@@ -27,22 +27,22 @@ function cameraH(r, { mirror = false } = {}) {
 const W = 1920, H = 1080;
 
 test('constant-weight codes: enough, unique, equal weight', () => {
-  assert.equal(codeLength(18), 6); assert.equal(codeLength(10), 5); assert.equal(codeLength(3), 3);
+  assert.equal(codeLength(18), 6); assert.equal(codeLength(24), 7); assert.equal(codeLength(35), 7); assert.equal(codeLength(10), 5); assert.equal(codeLength(3), 3);
   for (const n of [3, 10, 18]) { const B = codeLength(n), cs = codes(n, B); assert.equal(cs.length, n); assert.equal(new Set(cs).size, n); for (const c of cs) assert.equal(c.toString(2).split('1').length - 1, B >> 1); }
 });
 
-test('planBlinks: <= 18 LEDs per frame, >= 25 cm apart, every LED has a unique code', () => {
+test('planBlinks: <= 24 LEDs per frame, >= 25 cm apart, every LED has a unique code', () => {
   const cands = [board(1), board(2), board(3)], plan = planBlinks(cands);
-  assert.equal(plan.leds.length, 18); assert.equal(plan.frames[0].kind, 'dark'); assert.equal(plan.frames[1].kind, 'ref');
-  assert.equal(new Set(plan.leds.map((l) => l.code)).size, 18);
+  assert.equal(plan.leds.length, 24); assert.equal(plan.B, 7); assert.equal(plan.frames[0].kind, 'dark'); assert.equal(plan.frames[1].kind, 'ref');
+  assert.equal(new Set(plan.leds.map((l) => l.code)).size, 24);
   for (const f of plan.frames.slice(1)) {
-    assert.ok(f.positions.length <= 18);
+    assert.ok(f.positions.length <= 24);
     for (const c of cands) { const m = new Map(c.leds.map((l) => [l.pos, l])); for (const a of f.positions) for (const b of f.positions) if (a < b && m.has(a) && m.has(b)) assert.ok(Math.hypot(m.get(a).x - m.get(b).x, m.get(a).y - m.get(b).y) / c.pxPerCm >= MIN_GAP_CM - 1e-9); }
   }
   // every LED is lit in exactly `weight` code frames
   for (const l of plan.leds) assert.equal(plan.frames.slice(2).filter((f) => f.positions.includes(l.pos)).length, plan.weight);
   // all probe LEDs exist on every candidate
-  for (const c of cands) { const have = new Set(c.leds.map((l) => l.pos)); assert.ok(plan.leds.filter((l) => have.has(l.pos)).length >= 16); }
+  for (const c of cands) { const have = new Set(c.leds.map((l) => l.pos)); assert.ok(plan.leds.filter((l) => have.has(l.pos)).length >= 20); }
 });
 
 /** Render the blink frames of `plan` as seen by a camera (cm -> image `Hc`) and decode them. */
