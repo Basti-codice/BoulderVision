@@ -3,7 +3,7 @@ import { createStore } from '../store/store.js';
 import { FrameSource } from '../core/camera.js';
 import { Warper, warpCPU } from '../core/warp.js';
 import { wallSize } from '../core/wall.js';
-import { intersectionArea, resolveOverlaps, wallHomography, invert3, applyH, solveHomography, isValidQuad, pointInPolygon, polygonDistance, ellipsePolygon, polygonCentroid, polygonArea, orderCorners } from '../core/geometry.js';
+import { intersectionArea, resolveOverlaps, wallHomography, invert3, applyH, isValidQuad, pointInPolygon, polygonDistance, ellipsePolygon, polygonCentroid, polygonArea, orderCorners } from '../core/geometry.js';
 import { OneEuro2D } from '../core/filters.js';
 import { LatencyMeter } from '../core/latency.js';
 import { sanitize as sanitizeContact, withPreset as contactPreset, withValue as contactValue, resolve as resolveContact } from '../core/responsiveness.js';
@@ -11,16 +11,17 @@ import { bindLeds } from '../core/binding.js';
 import { ContactTracker, LIMBS } from '../core/contact.js';
 import { numberHolds } from '../core/numbering.js';
 import { analyzeWall, segmentHolds, filterHolds, fitHoldAt } from '../cv/holds.js';
-import { scanLayout, spotImage, brightestSpot } from '../cv/calibrate.js';
+import { scanLayout, spotImage } from '../cv/calibrate.js';
 import { holdRegions, regionMeans, decodeHolds, orphanSpots, estimateShift, pathCheck, planProbes, evaluateProbe, confirmPlan, evaluateConfirm, restrictLayout, ledSignal, noiseFloorOf, DEFAULT_RING_CM, DEFAULT_INNER_CM } from '../cv/ledmap.js';
 import { AuroraBoard, BleTransport, SAFE_LINK, normalizeLink } from '../board/aurora.js';
-import { setNickname, boardLabel, identifyPositions, resolveNickname, moveNickname, forgetNickname, listNicknames } from '../board/nicknames.js';
+import { forgetBoardProfiles, setNickname, boardLabel, identifyPositions, resolveNickname, moveNickname, forgetNickname, listNicknames } from '../board/nicknames.js';
 import { runLinkTest, runSpeedTest, pickTestHolds, MIN_TEST_LEDS } from '../board/linktest.js';
 import { PoseEngine, SKELETON, pickClimber, limbPoints, limbQuality, SideGuard, VARIANTS } from '../pose/pose.js';
 import { Bus, WebSocketSink, SerialSink, KilterSink, SessionRecorder, download, downloadBlob } from '../outputs/sinks.js';
 import { showFrame, ROLES } from '../outputs/lightshow.js';
 import { debugLog } from '../core/debuglog.js';
 import { GamesController } from './gamesController.js';
+import { AlignFlow } from './alignFlow.js';
 import { isLiveMode } from './modes.js';
 import { rng } from '../core/rng.js';
 import pkg from '../../package.json';
@@ -50,12 +51,13 @@ export const store = createStore({
   cam: { status: 'off', kind: 'none', label: '', width: 0, height: 0, fps: 0, devices: [], deviceId: '', lens: '', res: 1080, rotation: 0, mirror: false, locked: false, lockMsg: '', error: '' },
   holds: [], tool: 'select', selected: null, numbering: 'rows', numberStart: 1, canUndo: false, canRedo: false,
   detect: { sensitivity: 0.5, contrast: 0.25, minDia: 0, maxDia: 30, showUncertain: false, effMin: 0, busy: false, hasAnalysis: false, message: '' },
-  board: { state: 'idle', name: '', id: null, nick: '', choices: [], saved: [], identifying: false, ledCount: 1024, leds: [], rejected: 0, testing: null, scan: { running: false, progress: 0, message: '', result: null, verify: null }, align: { running: false, message: '' }, link: null, linkTest: { running: false, progress: 0, message: '', result: null }, speed: { running: false, message: '', result: null } },
+  board: { state: 'idle', name: '', id: null, nick: '', choices: [], saved: [], identifying: false, ledCount: 1024, leds: [], rejected: 0, testing: null, scan: { running: false, progress: 0, message: '', result: null, verify: null }, align: { running: false, message: '', ok: null }, recog: { running: false, status: 'idle', message: '', choices: [] }, link: null, linkTest: { running: false, progress: 0, message: '', result: null }, speed: { running: false, message: '', result: null } },
   live: { footUp: 0, handUp: 0, parallax: 0, contact: sanitizeContact({}), timing: null, running: false, loading: false, variant: 'auto', activeVariant: '', delegate: '', fps: 0, latency: 0, person: false, contacts: { LH: null, RH: null, LF: null, RF: null }, tolCm: 2.5, facing: 'wall', swapLR: false, lightBoard: false, screen: 'camera', error: '' },
   outputs: { ws: { url: 'ws://localhost:8765', state: 'off', detail: '' }, serial: { state: 'off', detail: '' } },
   session: { recording: false, events: 0, duration: 0, replayT: null, playing: false, summary: null },
   toast: null, ui: { labels: true, grid: true, sheet: 'open' },
   game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: false, limbs: true, sound: true, volume: 0.7 }, info: { onWall: false, hud: false, playable: 0 } },
+  reg: { state: 'none', fromSaved: false, rmsCm: null, inliers: 0, at: 0 }, quickCheck: true,
   kilterTab: 'test', show: { running: false, pattern: 'rainbow', speed: 1 }, routes: { items: [], active: null, brush: 'hand', sync: true },
 });
 
@@ -77,7 +79,7 @@ class App {
     this.serial = new SerialSink((state, detail = '') => this.set({ outputs: { ...this.s.outputs, serial: { state, detail } } }));
     this.bus.on((m) => { this.recorder.handle(m); this.ws.handle(m); this.serial.handle(m); this.kilterSink?.handle(m); });
     this.meter = new LatencyMeter(); this._lastStepAt = 0; this._timingAt = 0; this._filterOpts = resolveContact(this.s.live.contact).filter;
-    this.showLit = null; this.showZones = null; this.showMarks = null; this.showLeds = null; this.game = null; this.games = new GamesController(this); this._ledSig = null; this._ledNext = null; this._ledBusy = false;
+    this.showLit = null; this.showZones = null; this.showMarks = null; this.showLeds = null; this.game = null; this.games = new GamesController(this); this.align = new AlignFlow(this); this._ledSig = null; this._ledNext = null; this._ledBusy = false;
     this.source.addEventListener('change', () => this._camChanged());
     this._lastUi = 0; this._lastPoseAt = 0; this._wakeLock = null;
     this.profile = resolveProfile('auto');
@@ -108,7 +110,7 @@ class App {
       cam: { ...this.s.cam, res: st.res || prof.camRes, deviceId: st.deviceId || '', lens: st.lens ?? (prof.id === 'mobile' ? 'back' : '') },
       live: { ...this.s.live, screen: st.screen || prof.screen, tolCm: st.tolCm ?? 2.5, facing: st.facing || 'wall', variant: st.variant || 'auto', footUp: st.footUp ?? 0, handUp: st.handUp ?? 0, parallax: st.parallax ?? 0, contact: sanitizeContact(st.contact) },
       outputs: { ...this.s.outputs, ws: { ...this.s.outputs.ws, url: st.wsUrl || this.s.outputs.ws.url } },
-      keepAwake: st.keepAwake ?? prof.id === 'mobile',
+      keepAwake: st.keepAwake ?? prof.id === 'mobile', quickCheck: st.quickCheck ?? true,
     });
     if (this.s.keepAwake) this._holdScreen(true);
     this.games.load();
@@ -127,7 +129,7 @@ class App {
   }
   saveSettings() {
     const { cam, live, outputs } = this.s;
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ device: this.s.device.choice, res: cam.res, deviceId: cam.deviceId, lens: cam.lens, screen: live.screen, tolCm: live.tolCm, facing: live.facing, variant: live.variant, footUp: live.footUp, handUp: live.handUp, parallax: live.parallax, contact: live.contact, wsUrl: outputs.ws.url, keepAwake: this.s.keepAwake }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ device: this.s.device.choice, res: cam.res, deviceId: cam.deviceId, lens: cam.lens, screen: live.screen, tolCm: live.tolCm, facing: live.facing, variant: live.variant, footUp: live.footUp, handUp: live.handUp, parallax: live.parallax, contact: live.contact, wsUrl: outputs.ws.url, keepAwake: this.s.keepAwake, quickCheck: this.s.quickCheck }));
   }
 
   // ---------- main loop ----------
@@ -174,9 +176,10 @@ class App {
   }
   imgToWall(x, y) { const H = this.Himg2wall; return H ? applyH(H, x, y) : [x, y]; }
   defaultCorners() { const w = this.source.width, h = this.source.height; return [[w * 0.2, h * 0.12], [w * 0.8, h * 0.12], [w * 0.8, h * 0.9], [w * 0.2, h * 0.9]]; }
-  setCorners(c, { save = true } = {}) {
+  setCorners(c, { save = true, fromAlign = false } = {}) {
     const old = this.s.corners, moved = !old || c.some((p, i) => Math.abs(p[0] - old[i][0]) + Math.abs(p[1] - old[i][1]) > 0.5);
     this.set({ corners: c });
+    if (moved && !fromAlign && this.s.reg.state !== 'none') this.set({ reg: { ...this.s.reg, state: 'none' } }); // hand-made corners: no longer "aligned with LEDs"
     if (moved && this.analysis) this._invalidateAnalysis(); // the rectification changed: the old analysis no longer fits
     if (save) this.saveSoon();
   }
@@ -675,7 +678,7 @@ class App {
       const { nick, choices } = resolveNickname(e.detail.id, e.detail.name);
       this.log('board', { state: e.detail.state, name: e.detail.name, nick: nick || null, choices: choices.length || undefined, detail: e.detail.detail });
       this.set({ board: { ...this.s.board, state: e.detail.state, name: e.detail.name, id: e.detail.id ?? null, nick, choices } });
-      if (e.detail.state === 'connected') this._applyStoredLink();
+      if (e.detail.state === 'connected') { this._applyStoredLink(); this.align.onConnected(); }
       if (e.detail.state === 'disconnected' && this.tracking && !this._reconnecting && !this._manualDisc) this._autoReconnect();
       if (e.detail.state === 'disconnected' && this.game && !this._manualDisc) this.sound.play('alarm'); // the wall went dark: only the phone can say so
     });
@@ -776,7 +779,7 @@ class App {
 
   /** Only one board job (scan / auto-align) at a time; the camera lock taken for it is released afterwards. */
   async _exclusive(fn) {
-    if (this._busyBoard || this.s.board.scan.running || this.s.board.align.running || this.s.board.linkTest.running || this.s.board.speed.running) { this.toast('Another board operation is still running.'); return; }
+    if (this._busyBoard || this.s.board.scan.running || this.s.board.align.running || this.s.board.recog.running || this.s.board.linkTest.running || this.s.board.speed.running) { this.toast('Another board operation is still running.'); return; }
     this._busyBoard = true;
     const wasLocked = this.s.cam.locked;
     try { await fn(); } finally { this._busyBoard = false; if (!wasLocked && this.s.cam.locked) await this.lockCamera(false); }
@@ -909,7 +912,11 @@ class App {
     ms.sort((a, b) => a - b);
     return { medianMs: ms[Math.floor(ms.length / 2)], minMs: ms[0], maxMs: ms.at(-1), tries: ms.length, cameraFps: this.source.fps };
   }
-  autoAlign() { return this._exclusive(() => this._autoAlign()); }
+  /** One tap: flash known LEDs, find them in the camera picture, set the corners (see app/alignFlow.js). */
+  autoAlign() { return this._exclusive(() => this.align.run({ fromSaved: this.s.reg.fromSaved })); }
+  realign() { return this.align.realign(); }
+  goLive(mode = 'live') { return this.align.goLive(mode); }
+  setQuickCheck(on) { this.set({ quickCheck: !!on }); this.saveSettings(); }
 
   /**
    * Find which LED belongs to which hold. The light is a ring around the whole hold, so brightness is measured per hold
@@ -1036,6 +1043,7 @@ class App {
         verifyOk: ver.ok, verifyBad: failed.length, maxPos, range: N, shiftPx: [shift.dx, shift.dy],
       };
       this.set({ board: { ...this.s.board, leds } });
+      this.align.remember(); // the holds and LEDs of this wall were just matched on camera: this board belongs to this setup
       this.board.setKnownPositions(leds.map((l) => l.pos));
       this._rebind(); this._renumber(); this.commit();
       sc({ running: false, progress: 1, message: 'Done', result, verify: { ok: ver.ok, bad: failed.length } });
@@ -1073,60 +1081,6 @@ class App {
     try { await this.board.setLeds(on ? [{ pos: h.led, r: 0, g: 255, b: 0 }] : []); this.set({ board: { ...this.s.board, testing: on ? holdId : null } }); } catch (e) { this.toast(e.message, 'error'); }
   }
   async lightsOff() { await this._ledsOff(); this.set({ board: { ...this.s.board, testing: null } }); }
-
-  /** Flash known LEDs one by one, find them in the raw image and solve the wall corners from them. */
-  async _autoAlign() {
-    const al = (p) => this.set({ board: { ...this.s.board, align: { ...this.s.board.align, ...p } } });
-    const leds = this.s.board.leds;
-    if (!this.board?.connected || leds.length < 8) { this.toast('Needs a connected board and a finished LED scan.', 'error'); return; }
-    const { RW, RH } = this.wallDims;
-    const anchors = [[0.1, 0.1], [0.5, 0.1], [0.9, 0.1], [0.1, 0.5], [0.9, 0.5], [0.1, 0.9], [0.5, 0.9], [0.9, 0.9], [0.5, 0.5]];
-    const picks = [];
-    for (const [ax, ay] of anchors) {
-      const t = leds.slice().sort((a, b) => Math.hypot(a.x - ax * RW, a.y - ay * RH) - Math.hypot(b.x - ax * RW, b.y - ay * RH)).find((l) => !picks.includes(l));
-      if (t) picks.push(t);
-    }
-    const grab = async (n = 2) => {
-      const { width: w, height: h } = this.source, acc = new Float32Array(w * h);
-      for (let k = 0; k < n; k++) { await this._waitFrames(2); const d = this.source.ctx.getImageData(0, 0, w, h).data; for (let i = 0; i < acc.length; i++) acc[i] += (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3; }
-      for (let i = 0; i < acc.length; i++) acc[i] /= n;
-      return acc;
-    };
-    al({ running: true, message: 'Flashing reference LEDs…' });
-    try {
-      if (this.s.cam.kind === 'camera') await this.lockCamera(true);
-      await this.board.allOff(); await sleep(500);
-      const dark = await grab(3), { width: w, height: h } = this.source, imgPts = [], wallPts = [];
-      for (const l of picks) {
-        await this.board.setLeds([{ pos: l.pos, r: 0, g: 255, b: 0 }]); await sleep(450);
-        const lit = await grab(2), sig = new Uint8Array(w * h);
-        for (let i = 0; i < sig.length; i++) sig[i] = Math.max(0, Math.min(255, lit[i] - dark[i]));
-        const sp = brightestSpot(sig, w, h, 20);
-        if (sp) { imgPts.push([sp.x, sp.y]); wallPts.push([l.x, l.y]); }
-      }
-      await this.board.allOff();
-      let ip = imgPts, wp = wallPts, H = null;
-      for (let it = 0; it < 4 && ip.length >= 4; it++) {
-        H = solveHomography(ip, wp); if (!H) break;
-        const errs = ip.map((p, i) => { const [x, y] = applyH(H, p[0], p[1]); return Math.hypot(x - wp[i][0], y - wp[i][1]); });
-        const worst = errs.indexOf(Math.max(...errs));
-        if (errs[worst] < 0.012 * RW || ip.length === 4) break;
-        ip = ip.filter((_, i) => i !== worst); wp = wp.filter((_, i) => i !== worst);
-      }
-      if (ip.length >= 4) H = solveHomography(ip, wp); // re-solve on the final, outlier-free set
-      if (!H || ip.length < 4) throw new Error(`Found only ${imgPts.length} reference LEDs. Check the camera view.`);
-      const err = ip.map((p, i) => { const [x, y] = applyH(H, p[0], p[1]); return Math.hypot(x - wp[i][0], y - wp[i][1]); });
-      const rmsCm = Math.sqrt(err.reduce((s, e) => s + e * e, 0) / err.length) / this.pxPerCm;
-      const Hi = invert3(H), corners = [[0, 0], [RW, 0], [RW, RH], [0, RH]].map(([x, y]) => applyH(Hi, x, y));
-      if (!isValidQuad(corners)) throw new Error('Alignment result is not plausible. Mark the corners manually.');
-      this.setCorners(corners);
-      al({ running: false, message: `Aligned using ${ip.length} LEDs (error ${rmsCm.toFixed(1)} cm).` });
-      this.toast(`Aligned using ${ip.length} LEDs (error ${rmsCm.toFixed(1)} cm).`, 'ok');
-    } catch (e) {
-      try { await this.board.allOff(); } catch { /* ignore */ }
-      al({ running: false, message: e.message }); this.toast(e.message, 'error');
-    }
-  }
 
   // ---------- live ----------
   /** Tracking is running in live or games mode. */
@@ -1429,6 +1383,7 @@ class App {
       profile: { name: s.profileName, kilter: s.kilter, numbering: s.numbering, numberStart: s.numberStart, routes: s.routes.items.length },
       holds: holds.map((h) => ({ id: h.id, label: h.label, led: h.led ?? null, x: Math.round(h.cx), y: Math.round(h.cy), area: Math.round(h.area), source: h.source })),
       leds: s.board.leds.map((l) => ({ pos: l.pos, x: Math.round(l.x), y: Math.round(l.y), conf: +l.conf.toFixed(2) })),
+      align: this.align.report(),
       log: debugLog.entries,
       image: includeImage ? this._debugImage() : undefined,
     };
@@ -1494,7 +1449,8 @@ class App {
       detect: { ...this.s.detect, ...(p.detect || {}), hasAnalysis: false, busy: false, message: '' },
       routes: { items: p.routes || [], active: p.routes?.[0]?.id ?? null, brush: 'hand', sync: true }, show: { ...this.s.show, running: false }, kilterTab: 'test',
       board: { ...this.s.board, ledCount: Math.max(1024, p.ledCount || 0), leds: p.leds || [], scan: { ...this.s.board.scan, result: null, verify: null } },
-      step: this.source.active ? (p.corners ? 'align' : 'align') : 'camera', mode: 'setup', saved: true, demo: false,
+      step: this.source.active ? 'align' : 'camera', mode: 'setup', saved: true, demo: false,
+      reg: { state: 'none', fromSaved: false, rmsCm: null, inliers: 0, at: 0 },
     });
     this.source.setOrientation({ rotation: this.s.cam.rotation, mirror: this.s.cam.mirror });
     this.history.push(this._snap());
@@ -1508,7 +1464,7 @@ class App {
     if (save) await this.saveNow();
   }
   async deleteProfile(id) {
-    await profiles.deleteProfile(id);
+    await profiles.deleteProfile(id); forgetBoardProfiles(id);
     const list = await profiles.listProfiles(); this.set({ profiles: list });
     if (id === this.s.profileId) { if (list.length) await this.loadProfile(list[0].id); else await this.newProfile('My wall'); }
   }

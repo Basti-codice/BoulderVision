@@ -292,6 +292,62 @@ const al = await page.evaluate(async () => {
 console.log('   align', JSON.stringify(al));
 check('auto-align within 4 px', al.err < 4);
 
+check('align result is stored: aligned with LEDs, many LEDs, small error', await page.evaluate(() => { const r = window.__bv.s.reg; return r.state === 'aligned' && r.inliers >= 30 && r.rmsCm < 1.5; }));
+const alog = await page.evaluate(() => { const rep = window.__bv.buildDebugReport({}); return (rep.log || rep.entries || []).filter((e) => e.kind === 'align').length; });
+check('debug log has align entries', alog >= 8, `${alog}`);
+check('PC step order unchanged (camera, align, holds, board, go live)', (await page.locator('.steps .step b').allTextContents()).join(',') === 'Camera,Align,Holds,Board,Go live');
+
+// --- quick check before going live: silent when aligned, full re-align when the camera moved
+const qc = await page.evaluate(async () => {
+  const a = window.__bv, truth = a.world.corners, out = {};
+  await a._exclusive(async () => { out.good = await a.align.quickCheck(); });
+  a.setCorners(truth.map(([x, y], i) => [x + [14, -12, 10, -9][i], y + [-10, 12, 9, -11][i]]), { fromAlign: true }); // looks aligned but is off by ~15 px (~9 cm)
+  await a._exclusive(async () => { out.bad = await a.align.quickCheck(); });
+  a.set({ quickCheck: true });
+  await a.align.goLive('live'); await a.stopLive();
+  out.after = Math.max(...a.s.corners.map((p, i) => Math.hypot(p[0] - truth[i][0], p[1] - truth[i][1])));
+  return out;
+});
+console.log('   quick check', JSON.stringify({ good: qc.good, bad: { ok: qc.bad.ok, medianCm: qc.bad.medianCm, seen: qc.bad.seen }, after: qc.after }));
+check('quick check: aligned board passes', qc.good.ok && qc.good.medianCm < 2, `${qc.good.medianCm}`);
+check('quick check: moved camera fails the check, go live re-aligns first', !qc.bad.ok && qc.after < 4, `${qc.after}`);
+
+// --- recognition: a second saved board with another layout; the camera tells them apart, the choice is remembered
+const rec = await page.evaluate(async () => {
+  const a = window.__bv, truth = a.world.corners, out = {};
+  await a.saveNow(); const origId = a.s.profileId, origLeds = a.s.board.leds.length;
+  await a.newProfile('Other wall', false);
+  const r = (() => { let s = 5; return () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; })();
+  a.set({ board: { ...a.s.board, leds: a.world.leds.map((l) => ({ pos: l.pos, x: Math.max(5, l.x + (r() - 0.5) * 70), y: Math.max(5, l.y + (r() - 0.5) * 70), conf: 1 })) } });
+  await a.saveNow(); const otherId = a.s.profileId;
+  Object.assign(out, { origId, otherId, origLeds });
+  localStorage.removeItem('bv.boardProfiles');
+  a.setCorners(truth.map(([x, y], i) => [x + [35, -30, 28, -32][i], y + [-26, 31, 30, -28][i]]), { fromAlign: true });
+  await a.align.autoSetup();                                  // the loaded profile ("Other wall") is wrong: recognition must find the original
+  out.byCamera = { id: a.s.profileId, recog: a.s.board.recog.status, reg: a.s.reg.state, fromSaved: a.s.reg.fromSaved, err: Math.max(...a.s.corners.map((p, i) => Math.hypot(p[0] - truth[i][0], p[1] - truth[i][1]))), step: a.s.step };
+  out.remembered = a.align.rememberedProfile();
+  await a.loadProfile(otherId); a.setCorners(a.defaultCorners(), { fromAlign: true });
+  const n0 = (window.__bv.buildDebugReport({}).log || []).filter((e) => e.kind === 'align' && /recognise/.test(String(e.data))).length;
+  await a.align.autoSetup();                                  // now remembered: no blink-code recognition needed
+  const n1 = (window.__bv.buildDebugReport({}).log || []).filter((e) => e.kind === 'align' && /recognise/.test(String(e.data))).length;
+  out.byMemory = { id: a.s.profileId, reg: a.s.reg.state, recogRuns: n1 - n0 };
+  // a board nobody saved: only unrelated layouts are candidates
+  const real = a.align.candidates.bind(a.align);
+  a.align.candidates = async () => [{ key: 'x', name: 'Elsewhere', pxPerCm: 1000 / 360, leds: a.world.leds.map((l) => ({ pos: (l.pos * 7) % 500, x: l.x, y: l.y })) }, { key: 'y', name: 'Else', pxPerCm: 1000 / 360, leds: a.world.leds.map((l) => ({ pos: l.pos, x: l.x + (r() - 0.5) * 90, y: l.y + (r() - 0.5) * 90 })) }];
+  localStorage.removeItem('bv.boardProfiles'); const before = a.s.profileId; a.set({ reg: { ...a.s.reg, state: 'none' } });
+  await a.align.autoSetup();
+  out.unknown = { recog: a.s.board.recog.status, msg: a.s.board.recog.message, kept: a.s.profileId === before, reg: a.s.reg.state };
+  a.align.candidates = real;
+  await a.loadProfile(origId); a.set({ step: 'align', demo: true }); // loading a profile leaves demo mode: the rest of this test is still the demo
+  out.restored = a.s.board.leds.length === origLeds;
+  return out;
+});
+console.log('   recognition', JSON.stringify(rec));
+check('recognition by blink codes finds the original board among two saved ones', rec.byCamera.id === rec.origId && rec.byCamera.recog === 'match' && rec.byCamera.reg === 'aligned' && rec.byCamera.fromSaved && rec.byCamera.err < 4, JSON.stringify(rec.byCamera));
+check('recognised board is remembered; next time no recognition is needed', rec.remembered === rec.origId && rec.byMemory.id === rec.origId && rec.byMemory.reg === 'aligned' && rec.byMemory.recogRuns === 0, JSON.stringify(rec.byMemory));
+check('unknown board: "Not recognised - set up manually", profile and flow untouched', rec.unknown.recog === 'none' && /Not recognised/.test(rec.unknown.msg) && rec.unknown.kept && rec.unknown.reg !== 'aligned', JSON.stringify(rec.unknown));
+check('original profile restored', rec.restored);
+
 // --- live
 await page.click('.step:has-text("Go live")');
 await page.click('text=Start live tracking');

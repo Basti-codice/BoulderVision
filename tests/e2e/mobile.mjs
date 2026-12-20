@@ -78,6 +78,25 @@ check('pinch zooms in and edits nothing', zoom.k1 > zoom.k0 * 3 && zoom.holds ==
 await shot('04-zoomed');
 await page.click('.phone-tools button[aria-label="Fit to view"]');
 
+// Kilter quick start on the phone: the Board step comes right after Camera; one tap aligns with the LEDs; then "Go live"
+check('phone + Kilter: step order Camera, Board, Align, Holds, Go live', (await page.locator('.steps .step b').allTextContents()).join(',') === 'Camera,Board,Align,Holds,Go live');
+await page.evaluate(() => { const a = window.__bv, t = a.world.corners; a.set({ board: { ...a.s.board, leds: a.world.leds.map((l) => ({ pos: l.pos, x: l.x, y: l.y, conf: 1 })) } }); a.setCorners(t.map(([x, y], i) => [x + [30, -28, 24, -26][i], y + [-20, 24, 26, -22][i]])); a.set({ reg: { ...a.s.reg, state: 'none' } }); });
+await page.click('.steps .step:has-text("Board")');
+await page.waitForSelector('.quick');
+check('Board step offers "Align with LEDs" as the big button', (await page.textContent('.quick .btn.big')).includes('Align with LEDs'));
+await shot('02c-quickstart');
+await page.click('.quick .btn.big');
+await page.waitForFunction(() => window.__bv.s.reg.state === 'aligned', null, { timeout: 60000 });
+const qs = await page.evaluate(() => ({ err: Math.max(...window.__bv.s.corners.map((p, i) => Math.hypot(p[0] - window.__bv.world.corners[i][0], p[1] - window.__bv.world.corners[i][1]))), big: document.querySelector('.quick .btn.big')?.textContent, manual: [...document.querySelectorAll('.quick .linkbtn')].map((b) => b.textContent) }));
+console.log('   quick start', JSON.stringify(qs));
+check('one tap aligned the corners (< 4 px), Go live and "Set up manually" are offered', qs.err < 4 && qs.big === 'Go live' && qs.manual.includes('Set up manually'));
+await shot('02d-golive');
+await page.click('.quick .btn.big');
+await page.waitForFunction(() => window.__bv.s.live.running, null, { timeout: 60000 });
+check('Go live starts tracking (quick check passed silently)', await page.evaluate(() => window.__bv.s.reg.state === 'aligned' && window.__bv.s.live.running));
+check('live panel has a Re-align button', await page.locator('button:has-text("Re-align with LEDs")').count() === 1);
+await page.evaluate(() => window.__bv.stopLive());
+
 // live tracking in wall mode
 await page.evaluate(() => window.__bv.startLive('live'));
 await page.waitForFunction(() => window.__bv.s.live.running, null, { timeout: 30000 });

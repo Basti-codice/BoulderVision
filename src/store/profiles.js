@@ -19,6 +19,8 @@ const tx = async (mode, fn) => {
 };
 
 export const listProfiles = async () => (await tx('readonly', (s) => s.getAll())).map(({ id, name, updated, holdCount }) => ({ id, name, updated, holdCount })).sort((a, b) => b.updated - a.updated);
+/** LED maps of all saved profiles that have one (recognition candidates). */
+export const ledMaps = async () => (await tx('readonly', (s) => s.getAll())).filter((p) => p.leds?.length >= 8).map(({ id, name, wall, leds }) => ({ id, name, wall, leds }));
 export const loadProfile = (id) => tx('readonly', (s) => s.get(id));
 export const saveProfile = (p) => tx('readwrite', (s) => s.put({ ...p, updated: Date.now() }));
 export const deleteProfile = (id) => tx('readwrite', (s) => s.delete(id));

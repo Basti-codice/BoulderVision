@@ -2,7 +2,7 @@
 // New games are added in src/game/games.js (GAMES list + a class); this file draws whatever the list contains.
 import { html } from 'htm/preact';
 import { app } from '../app/controller.js';
-import { S, Section, Btn, Seg, Slider } from './kit.js';
+import { S, Section, Btn, Seg, Slider, RealignBtn } from './kit.js';
 import { ResponseMenu } from './response.js';
 import { LIMB_COL } from './stage.js';
 import { GAMES, OPTIONS, recordKey, formatScore } from '../game/games.js';
@@ -20,9 +20,10 @@ export function GamesPanel() {
       ? html`<${Btn} kind="danger wide big" onClick=${() => app.stopGame()}>Stop ${g.current === 'walltest' ? 'the test' : (GAMES.find((x) => x.id === g.current)?.title || '')}<//>`
       : html`<${Btn} kind="primary wide big" onClick=${() => app.startGame()}>Start ${game.title} · ${DIFFICULTY_TITLE[g.opts.difficulty]}<//>`}</div>`}
     ${l.loading ? html`<div class="note warn">Loading the pose model…</div>`
-      : !l.running ? html`<div class="note warn">Tracking is off: games use the hand and foot contacts.</div><${Btn} kind="primary wide big" onClick=${() => app.startLive('games')}>Start tracking<//>`
+      : !l.running ? html`<div class="note warn">Tracking is off: games use the hand and foot contacts.</div><${Btn} kind="primary wide big" onClick=${() => app.goLive('games')}>Start tracking<//>`
       : html`<div class=${`note ${l.person ? 'ok' : 'warn'}`}>${l.person ? 'Climber tracked' : 'No climber detected'}</div>`}
     ${l.error && html`<div class="note bad">${l.error}</div>`}
+    ${st.kilter && connected && st.board.leds.length >= 8 && !playing && html`<${RealignBtn} />`}
     <${Section} title="Choose a game" hint="Everything a game needs lights up on the wall itself. The phone only starts and stops it: put it down and climb.">
       <div class="game-list">${GAMES.map((x) => html`<button class=${`game-card ${g.id === x.id ? 'on' : ''}`} disabled=${playing} onClick=${() => app.selectGame(x.id)}><b>${x.title}</b><span>${x.blurb}</span><em>Best (${DIFFICULTY_TITLE[g.opts.difficulty]}): ${formatScore(x.id, best(x.id))}</em></button>`)}</div>
     <//>
