@@ -465,6 +465,107 @@ check('debug report can include a camera image', typeof withImg.image === 'strin
 check('log captured detection and scan events', dbg.log.some((e) => e.kind === 'detect') && dbg.log.some((e) => e.kind === 'scan'));
 check('debug report has the link settings, speed and endurance lines', dbg.board.link?.mode === 'replace' && dbg.board.speed?.fps > 0 && dbg.board.bleStats?.frames > 0 && dbg.log.some((e) => e.kind === 'endurance'));
 
+// --- board data (catalogue): import through the file input, recognise the demo board from it, align on its exact LED positions,
+// go live; sets, missing holds, a pack that does not know the wall (not recognised), manual choice, corners outside the picture
+await page.click('.tabs button:has-text("Setup")');
+await page.evaluate(async () => { const a = window.__bv; for (const p of [...a.s.profiles]) await a.deleteProfile(p.id); localStorage.removeItem('bv.boardProfiles'); a.setKilter(true); a.set({ step: 'board' }); });
+await page.waitForSelector('[data-testid=board-data]');
+const bd0 = await page.evaluate(() => ({ hint: document.querySelector('.quick')?.textContent.includes('Import board data'), drop: !!document.querySelector('.drop-hint') }));
+check('no board data yet: hint to import it, drop zone shown on the card', bd0.hint && bd0.drop, JSON.stringify(bd0));
+await page.setInputFiles('[data-testid=board-data-file]', { name: 'notes.txt', mimeType: 'application/octet-stream', buffer: Buffer.from('hello world') });
+await page.waitForSelector('.dropzone .note.bad');
+check('wrong file: clear error, nothing imported', (await page.textContent('.dropzone .note.bad')).includes('not board data') && (await page.evaluate(() => window.__bv.s.pack.summary)) === null);
+await page.setInputFiles('[data-testid=board-data-file]', { name: 'x.bvboards.json', mimeType: 'application/octet-stream', buffer: Buffer.from(JSON.stringify(await page.evaluate(() => window.__bv.world.makePack()))) });
+await page.waitForFunction(() => window.__bv.s.pack.summary, null, { timeout: 5000 });
+check('import: "Imported 2 boards (Kilter 2)" with date', await page.evaluate(() => /Imported 2 boards \(Kilter 2\)/.test(document.querySelector('[data-testid=board-data]').textContent)), await page.textContent('[data-testid=board-data]'));
+const dbPersist = await page.evaluate(() => new Promise((res) => { const r = indexedDB.open('bv-catalog', 1); r.onsuccess = () => { const g = r.result.transaction('pack').objectStore('pack').get('pack'); g.onsuccess = () => res(g.result?.pack?.boards?.length); }; r.onerror = () => res(-1); }));
+check('pack is stored in its own database (bv-catalog)', dbPersist === 2, `${dbPersist}`);
+await shot('08-board-data');
+
+const cat = await page.evaluate(async () => {
+  const a = window.__bv, w = a.world, truth0 = w.corners, out = {};
+  a.setCorners(truth0.map(([x, y], i) => [x + [35, -30, 28, -32][i], y + [-26, 31, 30, -28][i]]), { fromAlign: true }); a.set({ reg: { ...a.s.reg, state: 'none' } });
+  await a.align.autoSetup();
+  const cb = a.s.catalogBoard, board = a.catalog.board('kilter:s901:l901'), truth = w.catalogCorners(board);
+  out.recog = { status: a.s.board.recog.status, key: cb?.key, name: a.s.profileName, reg: a.s.reg.state, step: a.s.step, ledCount: cb?.ledCount, sets: cb?.sets, holds: a.holds.length, real: a.holds.filter((h) => !h.ghost).length, worldHolds: w.holds.length, leds: a.s.board.leds.length };
+  out.err = Math.max(...a.s.corners.map((p, i) => Math.hypot(p[0] - truth[i][0], p[1] - truth[i][1])));
+  out.wall = { ...a.s.wall }; out.remembered = !!a.align.rememberedProfile(); out.profiles = a.s.profiles.length;
+  return out;
+});
+console.log('   catalogue recognition', JSON.stringify(cat));
+check('catalogue: demo board recognised from the imported data, profile created and aligned on its exact LEDs', cat.recog.key === 'kilter:s901:l901' && cat.recog.reg === 'aligned' && cat.err < 4 && cat.recog.real === cat.recog.worldHolds && cat.recog.holds === cat.recog.leds && cat.profiles === 1 && cat.remembered && /· Demo 15x14$/.test(cat.recog.name), JSON.stringify(cat.recog) + ' err ' + cat.err);
+const card = await page.evaluate(() => document.querySelector('.quick')?.textContent || '');
+check('result card: board name, LED count, aligned on N LEDs, sets chip, Go live, Set up manually', /Kilter Demo 15x14 Full Ride · \d+ LEDs · aligned on \d+ LEDs, error [\d.]+ cm/.test(card) && /Sets: all/.test(card) && /Go live/.test(card) && /Set up manually/.test(card), card);
+await shot('09-catalogue-result');
+
+const sets = await page.evaluate(async () => {
+  const a = window.__bv, n0 = a.holds.filter((h) => !h.ghost).length, out = { n0 };
+  a.catalog.toggleSet(92); out.mainOnly = a.holds.filter((h) => !h.ghost).length; out.chip = a.s.catalogBoard.setList.map((x) => x.on);
+  const odd = a.holds.find((h) => h.ghost && h.led % 2 === 1); out.ghostKeepsLed = !!odd && a.s.board.leds.some((l) => l.pos === odd.led);
+  a.catalog.toggleSet(92); out.back = a.holds.filter((h) => !h.ghost).length;
+  const h = a.holds.find((x) => !x.ghost); a.tapHold(h.id); out.missing = { ghost: a.holds.find((x) => x.id === h.id).ghost, listed: a.s.catalogBoard.missing.length, n: a.holds.filter((x) => !x.ghost).length };
+  await a.saveNow();
+  a.undo(); out.undo = { ghost: !!a.holds.find((x) => x.id === h.id).ghost, listed: a.s.catalogBoard.missing.length };
+  a.removeIds([h.id]); out.removed = { still: a.holds.some((x) => x.id === h.id), ghost: a.holds.find((x) => x.id === h.id).ghost };
+  a.tapHold(h.id); out.again = a.holds.find((x) => x.id === h.id).ghost;
+  const before = JSON.stringify(a.holds.find((x) => x.id === h.id).poly); a.editHold(h.id, (x) => { x.poly = []; }); out.immovable = before === JSON.stringify(a.holds.find((x) => x.id === h.id).poly);
+  return out;
+});
+console.log('   sets / missing', JSON.stringify(sets));
+check('sets: switching one off ghosts its holds (LED still known), back on restores', sets.mainOnly < sets.n0 && sets.mainOnly > 20 && sets.chip.join() === 'true,false' && sets.ghostKeepsLed && sets.back === sets.n0, JSON.stringify(sets));
+check('tap marks a hold missing (undo works), delete only marks it, catalogue holds cannot be edited', sets.missing.ghost && sets.missing.listed === 1 && sets.missing.n === sets.n0 - 1 && !sets.undo.ghost && sets.undo.listed === 0 && sets.removed.still && sets.removed.ghost && sets.again === false && sets.immovable, JSON.stringify(sets));
+
+// go live on the catalogue profile: contacts land on the right catalogue hold (circles on the LED position, so by LED number)
+await page.evaluate(() => { window.__bv.set({ demo: true }); }); // loading a profile leaves demo mode (the pose engine would be the real one)
+await page.evaluate(() => window.__bv.align.goLive('live'));
+await page.waitForFunction(() => window.__bv.s.live.running, null, { timeout: 40000 });
+const csamples = [];
+for (let i = 0; i < 20; i++) {
+  await page.waitForTimeout(450);
+  csamples.push(await page.evaluate(() => { const a = window.__bv, w = a.world, exp = w.expectedContacts(w.time(performance.now())), got = a.tracker.contacts, res = {}; for (const l of ['LH', 'RH', 'LF', 'RF']) { const wh = exp[l] != null ? w.holds.find((h) => h.id === exp[l]) : null, gh = got[l] != null ? a.holds.find((h) => h.id === got[l]) : null; res[l] = { exp: !!wh, got: !!gh, same: !!(wh && gh && wh.led === gh.led) }; } return res; }));
+}
+let cAgree = 0, cTotal = 0; for (const sm of csamples) for (const l of Object.values(sm)) if (l.exp && l.got) { cTotal++; if (l.same) cAgree++; }
+console.log(`   live on catalogue holds: ${cAgree}/${cTotal}`);
+check('catalogue profile: live tracking finds the right holds', cTotal >= 15 && cAgree / cTotal >= 0.85, `${cAgree}/${cTotal}`);
+await page.evaluate(() => window.__bv.stopLive());
+
+// corners outside the camera picture: the maths uses the true corners, the warp is transparent outside
+const outside = await page.evaluate(() => {
+  const a = window.__bv, keep = a.s.corners.map((p) => p.slice()), W = a.source.width, H = a.source.height;
+  a.setCorners([[-90, -40], [keep[1][0], keep[1][1]], [keep[2][0], keep[2][1]], [keep[3][0], keep[3][1]]], { fromAlign: true });
+  const f = a._rectifyOnce(), at = (x, y) => f.data[(y * f.width + x) * 4 + 3], ok = !!a.Himg2wall, r = { valid: ok, cornerAlpha: at(2, 2), centreAlpha: at(f.width >> 1, f.height >> 1), W, H, corner: a.s.corners[0] };
+  a.nudgeCorner(-3000, 0); r.nudged = a.s.corners[(a.s.ui.corner ?? 0)][0];
+  a.setCorners(keep, { fromAlign: true });
+  return r;
+});
+check('corner outside the picture: homography valid, outside area transparent, nudge cannot fling it away', outside.valid && outside.cornerAlpha === 0 && outside.centreAlpha === 255 && outside.nudged >= -outside.W, JSON.stringify(outside));
+
+// a pack that does not know this wall: "Not recognised", flow untouched; then the manual choice from the card
+const nope = await page.evaluate(async () => {
+  const a = window.__bv, out = {};
+  for (const p of [...a.s.profiles]) await a.deleteProfile(p.id); localStorage.removeItem('bv.boardProfiles'); a.setKilter(true);
+  a.set({ step: 'board', reg: { ...a.s.reg, state: 'none' } });
+  return out;
+});
+await page.setInputFiles('[data-testid=board-data-file]', { name: 'other.bvboards.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(await page.evaluate(() => window.__bv.world.makePack({ withDemo: false })))) });
+await page.waitForFunction(() => /Imported 1 board /.test(window.__bv.s.pack.message), null, { timeout: 5000 });
+const unk = await page.evaluate(async () => {
+  const a = window.__bv, before = a.s.profileId; a.setCorners(a.world.corners.map(([x, y], i) => [x + [20, -20, 16, -18][i], y + [-15, 16, 15, -14][i]]), { fromAlign: true }); a.set({ reg: { ...a.s.reg, state: 'none' } });
+  await a.align.autoSetup();
+  return { recog: a.s.board.recog.status, msg: a.s.board.recog.message, kept: a.s.profileId === before, reg: a.s.reg.state, cb: a.s.catalogBoard };
+});
+check('pack without this wall: "Not recognised - set up manually", profile and flow untouched', unk.recog === 'none' && /Not recognised/.test(unk.msg) && unk.kept && unk.reg !== 'aligned' && !unk.cb, JSON.stringify(unk));
+await page.setInputFiles('[data-testid=board-data-file]', { name: 'x.bvboards.json', mimeType: 'application/octet-stream', buffer: Buffer.from(JSON.stringify(await page.evaluate(() => window.__bv.world.makePack()))) });
+await page.waitForFunction(() => /Imported 2 boards/.test(window.__bv.s.pack.message), null, { timeout: 5000 });
+await page.click('button:has-text("Choose board manually")');
+await page.waitForSelector('.manual-pick .size-list .btn');
+await page.locator('.manual-pick .size-list .btn:has-text("15x14 Full Ride")').click();
+await page.waitForFunction(() => window.__bv.s.reg.state === 'aligned' && window.__bv.s.catalogBoard?.key === 'kilter:s901:l901', null, { timeout: 60000 });
+const man = await page.evaluate(() => ({ err: Math.max(...window.__bv.s.corners.map((p, i) => Math.hypot(p[0] - window.__bv.world.catalogCorners(window.__bv.catalog.board('kilter:s901:l901'))[i][0], p[1] - window.__bv.world.catalogCorners(window.__bv.catalog.board('kilter:s901:l901'))[i][1]))), name: window.__bv.s.profileName }));
+check('manual choice: pick product and size, then aligned on its LEDs', man.err < 4, JSON.stringify(man));
+await page.evaluate(async () => { await window.__bv.catalog.remove(); });
+check('remove board data', await page.evaluate(() => window.__bv.s.pack.summary === null && !window.__bv.catalog.has));
+
 console.log('\nconsole warnings/errors:', logs.length ? '\n' + logs.slice(0, 10).join('\n') : 'none');
 await browser.close();
 process.exit(failed ? 1 : 0);

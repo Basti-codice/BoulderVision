@@ -137,3 +137,14 @@ test('a saved profile and its catalogue board are one candidate, never ambiguous
   const plan = planBlinks(merged), rr = rng(9), obs = observe(plan, cat, camera(rr), rr, { drop: 0.1 }), res = matchCandidates(merged, obs, plan.leds.map((l) => l.pos), W, H);
   assert.equal(res.status, 'match'); assert.equal(res.best.key, 'kilter:s2:l8');
 });
+
+test('warpCPU: wall corners outside the picture stay transparent instead of smearing the edge pixels', async () => {
+  const { warpCPU } = await import('../../src/core/warp.js');
+  const { wallHomography, isValidQuad } = await import('../../src/core/geometry.js');
+  const w = 200, h = 100, data = new Uint8ClampedArray(w * h * 4).fill(180);
+  const quad = [[-40, -20], [230, -10], [240, 120], [-30, 110]]; // all four corners outside the 200 x 100 picture
+  assert.ok(isValidQuad(quad));
+  const H = wallHomography(quad, 270, 130), out = warpCPU({ data, width: w, height: h }, H, 270, 130), a = (x, y) => out.data[(y * 270 + x) * 4 + 3];
+  assert.equal(a(2, 2), 0); assert.equal(a(267, 127), 0); assert.equal(a(135, 65), 255);
+  assert.ok(out.data[(65 * 270 + 135) * 4] === 180);
+});

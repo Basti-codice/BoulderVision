@@ -126,6 +126,30 @@ await page.click('.game-action button');
 check('stop button ends the game', await page.evaluate(() => !window.__bv.s.game.active));
 await page.evaluate(() => window.__bv.stopLive());
 
+// board data on the phone: a file button (no drop zone), import, "Recognise this board" finds the demo board in it, then Go live
+await page.click('.tabs button:has-text("Setup")');
+await page.evaluate(() => { localStorage.removeItem('bv.boardProfiles'); const a = window.__bv; a.set({ demo: true, board: { ...a.s.board, leds: [] } }); a.holds = a.holds.filter((h) => h.source !== 'led'); a.set({ reg: { ...a.s.reg, state: 'none' } }); a.setCorners(a.world.corners.map(([x, y], i) => [x + [30, -26, 22, -24][i], y + [-18, 22, 24, -20][i]]), { fromAlign: true }); });
+await page.click('.steps .step:has-text("Board")');
+await page.waitForSelector('[data-testid=board-data]');
+check('phone: board data card has a file button and no drop zone', await page.evaluate(() => { const d = document.querySelector('.drop-hint'); return !d || getComputedStyle(d).display === 'none'; }) && (await page.locator('[data-testid=board-data] button:has-text("Choose file")').count()) === 1);
+await page.setInputFiles('[data-testid=board-data-file]', { name: 'boulder-boards.bvboards.json', mimeType: 'application/octet-stream', buffer: Buffer.from(JSON.stringify(await page.evaluate(() => window.__bv.world.makePack()))) });
+await page.waitForFunction(() => window.__bv.s.pack.summary, null, { timeout: 5000 });
+await shot('09-board-data');
+await page.waitForFunction(() => [...document.querySelectorAll('.quick .btn.big')].some((b) => /Recognise|Align/.test(b.textContent)), null, { timeout: 5000 });
+await page.evaluate(() => { const a = window.__bv; a.set({ board: { ...a.s.board, leds: [] } }); }); // no LED map: the big button is "Recognise this board"
+await page.waitForFunction(() => document.querySelector('.quick .btn.big')?.textContent.includes('Recognise'), null, { timeout: 5000 });
+await page.click('.quick .btn.big');
+await page.waitForFunction(() => window.__bv.s.reg.state === 'aligned' && window.__bv.s.catalogBoard, null, { timeout: 90000 });
+const mc = await page.evaluate(() => { const a = window.__bv, truth = a.world.catalogCorners(a.catalog.board('kilter:s901:l901')); return { key: a.s.catalogBoard.key, err: Math.max(...a.s.corners.map((p, i) => Math.hypot(p[0] - truth[i][0], p[1] - truth[i][1]))), card: document.querySelector('.quick').textContent, big: document.querySelector('.quick .btn.big')?.textContent }; });
+console.log('   phone catalogue', JSON.stringify(mc));
+check('phone: recognised from the board data, aligned on its LEDs, result card with Go live', mc.key === 'kilter:s901:l901' && mc.err < 4 && mc.big === 'Go live' && /aligned on \d+ LEDs, error/.test(mc.card) && /Sets: all/.test(mc.card), JSON.stringify(mc));
+await shot('09b-catalogue-result');
+await page.evaluate(() => window.__bv.set({ demo: true }));
+await page.click('.quick .btn.big');
+await page.waitForFunction(() => window.__bv.s.live.running, null, { timeout: 60000 });
+check('phone: Go live from the catalogue result', true);
+await page.evaluate(() => window.__bv.stopLive());
+
 // full-resolution capture for detection: a (fake) camera at 720p switches to 1080p for the photo and back, corners restored exactly
 const hr = await page.evaluate(async () => {
   const a = window.__bv;
@@ -152,7 +176,7 @@ await page.reload();
 const off = await page.waitForFunction(() => window.__bv?.s.ready, null, { timeout: 20000 }).then(() => true, () => false);
 check('starts offline after the first visit', off);
 if (off) {
-  await page.click('text=Demo'); await page.click('text=Start demo wall');
+  await page.click('.seg button:text-is("Demo")'); await page.click('text=Start demo wall'); // (not text=Demo: the profile is named after the demo board now)
   check('demo wall runs offline', await page.waitForFunction(() => window.__bv.s.cam.status === 'on', null, { timeout: 15000 }).then(() => true, () => false));
   const lite = await page.evaluate(async () => (await fetch('models/pose_lite.task')).ok);
   check('lite pose model available offline', lite);

@@ -3,6 +3,7 @@
 import { solveHomography, applyH, ellipsePolygon } from '../core/geometry.js';
 import { decodeStream, decodeColor, MockTransport } from '../board/aurora.js';
 import { rng } from '../core/rng.js';
+import { boardGeometry } from '../board/catalog.js';
 
 const W = 1280, H = 720;
 const UNUSED_POSITION_SHARE = 0.04; // share of LED positions without a hole
@@ -41,6 +42,28 @@ export class DemoWorld {
     this.dust = Array.from({ length: 40 }, () => ({ x: r() * 1000, y: r() * 1000, r: 1.5 + r() * 2 })); // chalk specks
     this.nuts = []; // T-nut holes grid
     for (let j = 0; j < 30; j++) for (let i = 0; i < 30; i++) this.nuts.push({ x: 17 + i * 33.5, y: 17 + j * 33.5 });
+  }
+
+  /**
+   * The demo wall as a board pack (format of tools/build-board-pack.py) so a test can import it through the file input:
+   * the demo board itself (holes = LED positions of this world, holds only where the world has one, two sets) plus a board of
+   * another layout. `withDemo: false` leaves the demo board out: a pack that does not know this wall.
+   */
+  makePack({ withDemo = true } = {}) {
+    const k = 0.36 / 2.54, r = rng(99), holeOf = (l) => 7000 + l.pos, hasHold = new Set(this.holds.map((h) => h.led));
+    const demo = {
+      key: 'kilter:s901:l901', boardType: 'kilter', product: { id: 901, name: 'Kilter Board Demo' }, size: { id: 901, name: '15x14 Full Ride LED Kit', description: '' }, layout: { id: 901, name: 'Demo' },
+      edges: { l: 0, r: 142, b: 0, t: 142 }, unitCm: 2.54, sets: [{ id: 91, name: 'Mainline', hsm: 1 }, { id: 92, name: 'Auxiliary', hsm: 2 }],
+      leds: this.leds.map((l) => [l.pos, holeOf(l), +(l.x * k).toFixed(3), +((1000 - l.y) * k).toFixed(3)]),
+      placements: this.leds.filter((l) => hasHold.has(l.pos)).map((l) => [20000 + l.pos, holeOf(l), l.pos % 2 ? 92 : 91]),
+    };
+    const other = { ...demo, key: 'kilter:s902:l901', size: { id: 902, name: '15x14 other layout', description: '' }, leds: demo.leds.map(([pos, hole, x, y]) => [pos, hole, +(x + (r() - 0.5) * 22).toFixed(3), +(y + (r() - 0.5) * 22).toFixed(3)]), placements: demo.placements.slice(0, 120) };
+    return { format: 'bv-boards', version: 1, source: { name: 'Demo pack', builtAt: '2026-01-01T00:00:00+00:00', meta: {} }, kits: [], boards: withDemo ? [demo, other] : [other] };
+  }
+  /** Camera-image corners [TL, TR, BR, BL] of the catalogue wall rectangle of a pack board of this world (what an alignment must find). */
+  catalogCorners(board) {
+    const g = boardGeometry(board), k = 2.54 / 0.36, at = (px, py) => { const x = g.rect.x0 + (px / g.RW) * (g.rect.x1 - g.rect.x0), y = g.rect.y1 - (py / g.RH) * (g.rect.y1 - g.rect.y0); return applyH(this.H, x * k, 1000 - y * k); };
+    return [at(0, 0), at(g.RW, 0), at(g.RW, g.RH), at(0, g.RH)];
   }
 
   applyBytes(bytes) {
