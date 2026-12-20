@@ -85,7 +85,8 @@ export class CatalogFlow {
     const old = pick ? await profiles.loadProfile(pick.id) : null, keep = old?.catalog?.key === key ? old.catalog : null;
     const sets = keep?.sets || allSetIds(board), missing = keep?.missing || [];
     const name = old?.name || profileName(board, { nick: a.s.board.nick, bleName: a.s.board.name });
-    const p = { ...profileOf(board, { id: old?.id || profiles.newId(), name, sets, missing }), camRotation: a.s.cam.rotation, camMirror: a.s.cam.mirror, corners: a.s.corners };
+    const blank = !old && !a.holds.length && !a.s.board.leds.length && !a.s.catalogBoard; // the empty "My wall" a fresh install starts with: use it instead of leaving it behind
+    const p = { ...profileOf(board, { id: old?.id || (blank && a.s.profileId) || profiles.newId(), name, sets, missing }), camRotation: a.s.cam.rotation, camMirror: a.s.cam.mirror, corners: a.s.corners };
     await profiles.saveProfile(p);
     await a._applyProfile(p);
     a.set({ profiles: await profiles.listProfiles() }); localStorage.setItem('bv.lastProfile', p.id);

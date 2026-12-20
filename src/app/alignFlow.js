@@ -262,6 +262,7 @@ export class AlignFlow {
     await a.catalog.enter(cand.key, { profiles: cand.profiles || [] });
     this.log({ catalog: cand.key, via, profile: a.s.profileName });
     a.set({ step: 'board' });
+    if (!this.ready) { a.toast('Board set. Connect the board and start the camera, then press Align.'); return { ok: false }; }
     const r = await this.run({ fromSaved: true });
     if (r.ok) { this.remember(); this._recog({ message: `${a.s.profileName} - ready` }); } else this._recog({ status: 'idle', message: '' });
     return r;
@@ -273,9 +274,7 @@ export class AlignFlow {
     return a._exclusive(async () => {
       this.manual = false;
       this._recog({ running: false, status: 'match', message: '', choices: [] });
-      this.cands = [{ key, catalog: true, profiles: [] }];
-      if (!this.ready) { await a.catalog.enter(key); a.set({ step: 'board' }); a.toast('Board set. Connect the board and start the camera, then press Align.'); return; }
-      await this._enterCatalog(this.cands[0], 'manual');
+      await this._enterCatalog({ key, catalog: true, profiles: [] }, 'manual');
     });
   }
 
