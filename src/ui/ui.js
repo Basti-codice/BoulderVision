@@ -75,6 +75,7 @@ function ProfileMenu() {
     ${open && html`<div class="menu">
       <label class="field"><span>Board name</span><${EditField} value=${st.profileName} onCommit=${(v) => app.renameProfile(v)} /></label>
       <div class="menu-list">${st.profiles.map((p) => html`<div class=${`menu-item ${p.id === st.profileId ? 'on' : ''}`}><button onClick=${() => { app.loadProfile(p.id); setOpen(false); }}>${p.name}<small>${p.holdCount || 0} holds</small></button>${st.profiles.length > 1 && html`<button class="x" title="Delete" onClick=${() => confirm(`Delete "${p.name}"?`) && app.deleteProfile(p.id)}>✕</button>`}</div>`)}</div>
+      <${BoardDataCard} compact=${true} />
       <div class="menu-actions">
         <${Btn} onClick=${() => { app.newProfile('New wall'); setOpen(false); }}>New board<//>
         <${Btn} onClick=${() => app.exportProfileFile()}>Export<//>
@@ -312,6 +313,53 @@ function AlignButton({ label = 'Align with LEDs' }) {
     ${al.message && html`<p class=${`hint center ${al.ok === false ? 'warn-t' : al.ok ? 'ok-t' : ''}`}>${al.message}</p>`}</div>`;
 }
 
+
+// ---------- board data (the imported board pack) and catalogue boards ----------
+const fmtDate = (v) => { const d = new Date(v); return Number.isNaN(+d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
+
+/** Pick a board model by hand: product, then size. For boards that are not recognised but are standard ones. */
+function ManualPick() {
+  const st = S((s) => s), [open, setOpen] = useState(false), [prod, setProd] = useState('');
+  const list = app.catalog.products(st.board.name), cur = list.find((p) => p.id === prod) || list[0], can = st.cam.status === 'on' && st.cam.kind !== 'image' && st.board.state === 'connected';
+  if (!open) return html`<${Btn} kind="wide" onClick=${() => setOpen(true)}>Choose board manually<//>`;
+  return html`<div class="card manual-pick"><b>Which board is it?</b>
+    <label class="field"><span>Model</span><select value=${cur.id} onChange=${(e) => setProd(e.target.value)}>${list.map((p) => html`<option value=${p.id}>${p.brand === p.name.split(' ')[0] ? p.name : `${p.brand} ${p.name}`}</option>`)}</select></label>
+    <div class="size-list">${cur.boards.map((b) => html`<button class="btn" disabled=${st.board.align.running || st.board.recog.running} onClick=${() => { setOpen(false); app.align.chooseBoard(b.key); }}>${b.title.replace(cur.name, '').trim() || b.title}<small>${b.leds} LEDs</small></button>`)}</div>
+    ${!can && html`<p class="hint">The board is set up right away. Connect the board and start the camera to align it.</p>`}
+    <button class="linkbtn" onClick=${() => setOpen(false)}>Cancel</button></div>`;
+}
+
+/**
+ * Import card. PC: drop the file anywhere on the card. Phone: the file button (Android may call the file application/json or
+ * octet-stream, so no MIME filter beyond the extensions: the content is checked, not the name).
+ */
+function BoardDataCard({ compact = false }) {
+  const st = S((s) => s), pk = st.pack, [over, setOver] = useState(false), ref = useRef();
+  const take = (f) => { if (f) app.catalog.importFile(f); };
+  const has = !!pk.summary;
+  return html`<div class=${`card dropzone ${over ? 'over' : ''}`} data-testid="board-data"
+      onDragOver=${(e) => { e.preventDefault(); setOver(true); }} onDragLeave=${() => setOver(false)} onDrop=${(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer?.files?.[0]); }}>
+    <b>Board data</b>
+    ${has ? html`<div class="ok-t">${pk.summary.line}</div><small class="hint">${[pk.importedAt && `imported ${fmtDate(pk.importedAt)}`, pk.summary.builtAt && `data from ${fmtDate(pk.summary.builtAt)}`].filter(Boolean).join(' · ')}</small>`
+      : html`<p class="hint">With board data the app recognises any Kilter or Tension board by itself, without scanning it. Import the file "boulder-boards.bvboards.json" once.</p>`}
+    ${pk.message && html`<div class="note ok">${pk.message}</div>`}${pk.error && html`<div class="note bad">${pk.error}</div>`}
+    ${!compact && html`<div class="drop-hint">Drop the file here</div>`}
+    <${Btn} kind=${has ? 'wide' : 'primary wide'} disabled=${pk.busy} onClick=${() => ref.current.click()}>${pk.busy ? 'Reading…' : has ? 'Replace file…' : 'Choose file…'}<//>
+    <input ref=${ref} type="file" accept=".json,.bvboards.json,application/json,application/octet-stream,text/plain" hidden data-testid="board-data-file" onChange=${(e) => { take(e.target.files[0]); e.target.value = ''; }} />
+    ${has && !compact && html`<${ManualPick} />`}
+    ${has && html`<div class="row between"><span></span><button class="linkbtn" onClick=${() => confirm('Remove the board data? Saved boards stay.') && app.catalog.remove()}>Remove board data</button></div>`}
+  </div>`;
+}
+
+/** Sets of the catalogue board in use (Mainline, Auxiliary, ...): one tap opens the list, one tap per set. */
+function SetsChip({ cb }) {
+  const [open, setOpen] = useState(false), names = cb.setList.filter((x) => x.on).map((x) => x.name);
+  if (!cb.setList.length) return null;
+  return html`<div class="sets"><button class="chip-btn" onClick=${() => setOpen(!open)}>Sets: ${cb.setList.every((x) => x.on) ? 'all' : names.join(' + ')} ▾</button>
+    ${open && html`<div class="set-list">${cb.setList.map((x) => html`<label class="check"><input type="checkbox" checked=${x.on} disabled=${x.on && names.length === 1} onChange=${() => app.catalog.toggleSet(x.id)} /><span>${x.name}</span></label>`)}
+      <p class="hint">Holds of sets that are switched off are ignored. Tap a hold in the Holds step to mark it missing.</p></div>`}</div>`;
+}
+
 /**
  * Top of the Board step in Kilter mode: connect -> the app recognises the board and aligns the camera by itself -> Go live.
  * Anything that does not work lands in the normal manual steps with a clear message.
@@ -320,17 +368,20 @@ function QuickStart() {
   const st = S((s) => s), b = st.board, rc = b.recog, rg = st.reg, connected = b.state === 'connected';
   const n = st.holds.filter((h) => !h.ghost).length, camOn = st.cam.status === 'on' && st.cam.kind !== 'image';
   const aligned = connected && rg.state === 'aligned' && n > 0, haveLeds = b.leds.length >= 8;
-  const nextManual = nextStep(st, 'board');
+  const nextManual = nextStep(st, 'board'), cb = st.catalogBoard;
   return html`<div class="quick">
     ${!camOn && html`<div class="note warn">Start the camera first (Camera step): the board is found with the camera.</div>`}
     ${connected && rc.running && html`<div class="note"><b>${rc.message}</b></div>`}
     ${rc.status === 'ambiguous' && html`<div class="note warn">${rc.message}<div class="row">${rc.choices.map((c) => html`<${Btn} kind="primary" onClick=${() => app.align.pick(c.key)}>${c.name}<//>`)}</div></div>`}
     ${rc.status === 'none' && html`<div class="note warn">${rc.message}</div>`}
     ${aligned && html`<${Btn} kind="primary wide big" onClick=${() => app.goLive()}>Go live<//>
-      <p class="hint center">${st.profileName} · ${rg.fromSaved ? 'from saved board · ' : ''}aligned with ${rg.inliers} LEDs (error ${rg.rmsCm.toFixed(1)} cm)</p>
+      ${cb ? html`<p class="hint center"><b>${cb.title}</b> · ${cb.ledCount} LEDs · aligned on ${rg.inliers} LEDs, error ${rg.rmsCm.toFixed(1)} cm<br/>${st.profileName}</p><${SetsChip} cb=${cb} />`
+        : html`<p class="hint center">${st.profileName} · ${rg.fromSaved ? 'from saved board · ' : ''}aligned with ${rg.inliers} LEDs (error ${rg.rmsCm.toFixed(1)} cm)</p>`}
       ${b.align.running && html`<p class="hint center">${b.align.message}</p>`}`}
     ${connected && !aligned && !rc.running && haveLeds && html`<${AlignButton} />`}
     ${connected && !aligned && !rc.running && !haveLeds && html`<${Btn} kind="primary wide big" disabled=${!camOn || b.scan.running} onClick=${() => app.align.autoSetup()}>Recognise this board<//>`}
+    ${connected && !aligned && !rc.running && !st.pack.summary && st.pack.ready && html`<p class="hint center">Import board data (below) to recognise any Kilter or Tension board.</p>`}
+    ${b.align.running && !aligned && html`<p class="hint center">${b.align.message}</p>`}
     ${connected && (aligned || haveLeds || rc.status === 'none') && html`<div class="row between"><button class="linkbtn" onClick=${() => app.goStep(aligned ? 'align' : nextManual)}>Set up manually</button>${aligned && html`<${RealignBtn} label="Align again" />`}</div>`}
   </div>`;
 }
@@ -345,6 +396,7 @@ function BoardStep() {
       <div class="card row between"><div><${Dot} state=${connected ? 'ok' : b.state === 'connecting' ? 'warn' : 'off'} /> ${connected ? boardLabel(b.nick, b.name) : b.state === 'connecting' ? 'Connecting…' : 'Not connected'}</div>
       ${connected ? html`<${Btn} onClick=${() => app.disconnectBoard()}>Disconnect<//>` : html`<${Btn} kind="primary" onClick=${() => app.connectBoard()}>Connect board<//>`}</div>
       ${st.kilter && html`<${QuickStart} />`}
+      ${st.kilter && html`<${BoardDataCard} />`}
       ${connected && html`<${BoardIdentity} />`}
       <${SavedBoards} />
     <//>
@@ -433,8 +485,9 @@ function Inspector() {
   return html`<div class="step-body">
     ${st.step === 'holds' && html`<${Section} title="Selected hold">
       ${h ? html`<div class="card"><div class="kv"><span>Number</span><b>${h.label ?? '–'}</b></div><div class="kv"><span>Size</span><b>${(h.diaCm || 0).toFixed(1)} cm</b></div>${h.led != null && html`<div class="kv"><span>LED</span><b>${h.led}</b></div>`}<div class="kv"><span>Origin</span><b>${h.ghost ? 'LED only' : h.source}</b></div></div>
-        <div class="row"><${Btn} onClick=${() => app.scaleHold(h.id, 1.1)}>Grow<//><${Btn} onClick=${() => app.scaleHold(h.id, 0.9)}>Shrink<//><${Btn} kind="danger" onClick=${() => app.removeIds([h.id])}>Delete<//></div>
-        ${h.ghost && html`<${Btn} kind="wide" onClick=${() => app.setHoldGhost(h.id, false)}>Treat as a hold<//>`}` : html`<p class="hint">Nothing selected.</p>`}
+        ${h.source === 'catalog' ? html`<${Btn} kind="wide" onClick=${() => app.catalog.toggleMissing(h.id)}>${st.catalogBoard?.missing.includes(h.hole) ? 'Hold is there again' : 'No hold here (missing)'}<//><p class="hint">Tapping a hold toggles this. The LED stays usable for alignment.</p>`
+        : html`<div class="row"><${Btn} onClick=${() => app.scaleHold(h.id, 1.1)}>Grow<//><${Btn} onClick=${() => app.scaleHold(h.id, 0.9)}>Shrink<//><${Btn} kind="danger" onClick=${() => app.removeIds([h.id])}>Delete<//></div>
+        ${h.ghost && html`<${Btn} kind="wide" onClick=${() => app.setHoldGhost(h.id, false)}>Treat as a hold<//>`}`}` : html`<p class="hint">Nothing selected.</p>`}
     <//>`}
     <${Section} title="Overview"><div class="card"><div class="kv"><span>Holds</span><b>${holds.length}</b></div><div class="kv"><span>Auto-detected</span><b>${auto}</b></div><div class="kv"><span>Added / edited</span><b>${holds.length - auto}</b></div>${st.kilter && html`<div class="kv"><span>With LED</span><b>${holds.filter((x) => x.led != null).length}</b></div>`}</div><//>
     ${st.step === 'holds' && html`<div class="legend col"><span><i style="background:#38bdf8"></i>detected</span><span><i style="background:#a3e635"></i>added / edited</span>${st.kilter && html`<span><i class="dash"></i>LED without hold</span>`}</div><p class="hint">Wheel: zoom · Right-drag or Space-drag: pan · Double-click: fit.</p>`}
