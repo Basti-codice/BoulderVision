@@ -22,6 +22,7 @@ import { showFrame, ROLES } from '../outputs/lightshow.js';
 import { debugLog } from '../core/debuglog.js';
 import { GamesController } from './gamesController.js';
 import { AlignFlow } from './alignFlow.js';
+import { CatalogFlow } from './catalogFlow.js';
 import { isLiveMode } from './modes.js';
 import { rng } from '../core/rng.js';
 import pkg from '../../package.json';
@@ -58,6 +59,7 @@ export const store = createStore({
   toast: null, ui: { labels: true, grid: true, sheet: 'open' },
   game: { id: 'coins', current: null, active: false, state: null, best: {}, opts: { difficulty: 'medium', hud: false, limbs: true, sound: true, volume: 0.7 }, info: { onWall: false, hud: false, playable: 0 } },
   reg: { state: 'none', fromSaved: false, rmsCm: null, inliers: 0, at: 0 }, quickCheck: true,
+  pack: { ready: false, summary: null, importedAt: 0, busy: false, message: '', error: '' }, catalogBoard: null, // imported board data / the catalogue board of the loaded profile (board/catalog.js)
   kilterTab: 'test', show: { running: false, pattern: 'rainbow', speed: 1 }, routes: { items: [], active: null, brush: 'hand', sync: true },
 });
 
@@ -79,7 +81,7 @@ class App {
     this.serial = new SerialSink((state, detail = '') => this.set({ outputs: { ...this.s.outputs, serial: { state, detail } } }));
     this.bus.on((m) => { this.recorder.handle(m); this.ws.handle(m); this.serial.handle(m); this.kilterSink?.handle(m); });
     this.meter = new LatencyMeter(); this._lastStepAt = 0; this._timingAt = 0; this._filterOpts = resolveContact(this.s.live.contact).filter;
-    this.showLit = null; this.showZones = null; this.showMarks = null; this.showLeds = null; this.game = null; this.games = new GamesController(this); this.align = new AlignFlow(this); this._ledSig = null; this._ledNext = null; this._ledBusy = false;
+    this.showLit = null; this.showZones = null; this.showMarks = null; this.showLeds = null; this.game = null; this.games = new GamesController(this); this.align = new AlignFlow(this); this.catalog = new CatalogFlow(this); this._ledSig = null; this._ledNext = null; this._ledBusy = false;
     this.source.addEventListener('change', () => this._camChanged());
     this._lastUi = 0; this._lastPoseAt = 0; this._wakeLock = null;
     this.profile = resolveProfile('auto');
@@ -114,6 +116,7 @@ class App {
     });
     if (this.s.keepAwake) this._holdScreen(true);
     this.games.load();
+    await this.catalog.load();
     try { this.set({ profiles: await profiles.listProfiles() }); } catch (e) { console.warn('profiles unavailable', e); }
     const last = localStorage.getItem('bv.lastProfile');
     if (last && this.s.profiles.some((p) => p.id === last)) await this.loadProfile(last); else await this.newProfile('My wall', false);
@@ -189,7 +192,8 @@ class App {
   nudgeCorner(dx, dy) {
     const c = this.s.corners; if (!c) return;
     const i = this.s.ui.corner ?? 0, n = c.map((p) => p.slice());
-    n[i] = [Math.max(0, Math.min(this.source.width, n[i][0] + dx)), Math.max(0, Math.min(this.source.height, n[i][1] + dy))];
+    const W = this.source.width, H = this.source.height; // a corner may lie outside the picture (catalogue boards add a margin around the LEDs)
+    n[i] = [Math.max(-W, Math.min(2 * W, n[i][0] + dx)), Math.max(-H, Math.min(2 * H, n[i][1] + dy))];
     this.setUi({ corner: i, nudgeAt: performance.now() });
     this.setCorners(n);
   }
@@ -568,9 +572,10 @@ class App {
   setUi(p) { this.set({ ui: { ...this.s.ui, ...p } }); }
   setNumberStart(n) { this.set({ numberStart: n ? 1 : 0 }); this._renumber(); this.saveSoon(); }
   setNumbering(mode) { this.set({ numbering: mode }); this._renumber(); this.saveSoon(); }
-  _snap() { const { sensitivity, contrast, minDia, maxDia, showUncertain } = this.s.detect; return { holds: clone(this.holds), ignoredLeds: [...this.ignoredLeds], nextId: this.nextId, leds: clone(this.s.board.leds), deleted: [...this.deleted], detect: { sensitivity, contrast, minDia, maxDia, showUncertain } }; }
+  _snap() { const { sensitivity, contrast, minDia, maxDia, showUncertain } = this.s.detect; const cb = this.s.catalogBoard; return { catalog: cb ? { key: cb.key, sets: [...cb.sets], missing: [...cb.missing] } : null, holds: clone(this.holds), ignoredLeds: [...this.ignoredLeds], nextId: this.nextId, leds: clone(this.s.board.leds), deleted: [...this.deleted], detect: { sensitivity, contrast, minDia, maxDia, showUncertain } }; }
   _restore(s) {
     this.holds = clone(s.holds); this.ignoredLeds = [...s.ignoredLeds]; this.nextId = s.nextId; this.deleted = new Set(s.deleted || []);
+    if (s.catalog !== undefined) this.set({ catalogBoard: this.catalog.describe(s.catalog) });
     if (s.detect) this.set({ detect: { ...this.s.detect, ...s.detect } });
     this.set({ board: { ...this.s.board, leds: clone(s.leds || []) } }); this.board?.setKnownPositions((s.leds || []).map((l) => l.pos));
     this._renumber();
@@ -585,6 +590,8 @@ class App {
   redo() { const s = this.future.pop(); if (!s) return; this.history.push(s); this._restore(s); this.set({ canUndo: true, canRedo: this.future.length > 0, selected: null }); this.saveSoon(); }
   setTool(tool) { this.set({ tool, selected: tool === 'select' ? this.s.selected : null }); }
   select(id) { this.set({ selected: id }); }
+  /** A tap on a hold in the Holds step: catalogue holds toggle "missing", others are selected. */
+  tapHold(id) { const h = this.holds.find((x) => x.id === id); if (h?.source === 'catalog') this.catalog.toggleMissing(id); this.select(id); }
   hitTest(x, y) {
     const tol = 0.8 * this.pxPerCm;
     let best = null, ba = Infinity;
@@ -623,12 +630,13 @@ class App {
   }
   removeIds(ids) {
     const set = new Set(ids);
+    for (const id of ids) this.catalog.setMissing(id, true); // a catalogue hold is not deleted but marked missing (it stays on the board for alignment)
     for (const h of this.holds) {
-      if (!set.has(h.id)) continue;
+      if (!set.has(h.id) || h.source === 'catalog') continue;
       if (h.ghost && h.led != null) this.ignoredLeds.push(h.led);
       else if (h.cand != null) this.deleted.add(h.cand); // stays deleted while the sliders move; a new Detect starts fresh
     }
-    this.holds = this.holds.filter((h) => !set.has(h.id));
+    this.holds = this.holds.filter((h) => !set.has(h.id) || h.source === 'catalog');
     this._rebind(); this._renumber(); this.commit();
     if (set.has(this.s.selected)) this.set({ selected: null });
   }
@@ -636,7 +644,7 @@ class App {
   /** Live edit (drag). Call commit() when the drag ends. */
   editHold(id, fn) {
     const h = this.holds.find((x) => x.id === id);
-    if (!h) return;
+    if (!h || h.source === 'catalog') return; // catalogue holds sit exactly on their LED: only "missing" can be changed
     fn(h);
     const [cx, cy] = polygonCentroid(h.poly); h.cx = cx; h.cy = cy; h.area = polygonArea(h.poly); h.source = 'manual'; h.ghost = false;
   }
@@ -1062,10 +1070,12 @@ class App {
   _rebind() {
     const leds = this.s.board.leds;
     this.holds = this.holds.filter((h) => !(h.ghost && h.source === 'led'));
-    for (const h of this.holds) delete h.led;
+    // catalogue holds come with their LED (exact geometry): never re-bound, and their LEDs are not offered to other holds
+    const fixed = new Set(this.holds.filter((h) => h.source === 'catalog').map((h) => h.led)), free = this.holds.filter((h) => h.source !== 'catalog');
+    for (const h of free) delete h.led;
     if (!leds.length) return;
-    const { byHold, unmatched } = bindLeds(this.holds, leds, this.pxPerCm);
-    for (const h of this.holds) { const l = byHold.get(h.id); if (l) h.led = l.pos; }
+    const { byHold, unmatched } = bindLeds(free, leds.filter((l) => !fixed.has(l.pos)), this.pxPerCm);
+    for (const h of free) { const l = byHold.get(h.id); if (l) h.led = l.pos; }
     const r = 2 * this.pxPerCm;
     for (const l of unmatched) {
       if (this.ignoredLeds.includes(l.pos)) continue;
@@ -1430,7 +1440,7 @@ class App {
   // ---------- profiles ----------
   _profileData() {
     const s = this.s;
-    return { id: s.profileId, name: s.profileName, kilter: s.kilter, wall: s.wall, corners: s.corners, fixedCamera: s.fixedCamera, camRotation: s.cam.rotation, camMirror: s.cam.mirror, holds: this.holds.map(({ cand, ...h }) => h), ignoredLeds: this.ignoredLeds, nextId: this.nextId, numbering: s.numbering, numberStart: s.numberStart, detect: { sensitivity: s.detect.sensitivity, contrast: s.detect.contrast, minDia: s.detect.minDia, maxDia: s.detect.maxDia, showUncertain: s.detect.showUncertain }, ledCount: s.board.ledCount, leds: s.board.leds, routes: s.routes.items, snapshot: this.snapshotBlob, holdCount: this.holds.filter((h) => !h.ghost).length };
+    return { id: s.profileId, name: s.profileName, kilter: s.kilter, wall: s.wall, corners: s.corners, fixedCamera: s.fixedCamera, camRotation: s.cam.rotation, camMirror: s.cam.mirror, holds: this.holds.map(({ cand, ...h }) => h), ignoredLeds: this.ignoredLeds, nextId: this.nextId, numbering: s.numbering, numberStart: s.numberStart, detect: { sensitivity: s.detect.sensitivity, contrast: s.detect.contrast, minDia: s.detect.minDia, maxDia: s.detect.maxDia, showUncertain: s.detect.showUncertain }, ledCount: s.board.ledCount, leds: s.board.leds, routes: s.routes.items, catalog: s.catalogBoard ? { key: s.catalogBoard.key, sets: s.catalogBoard.sets, missing: s.catalogBoard.missing } : undefined, snapshot: this.snapshotBlob, holdCount: this.holds.filter((h) => !h.ghost).length };
   }
   saveSoon() { this.set({ saved: false }); clearTimeout(this._saveTimer); this._saveTimer = setTimeout(() => this.saveNow(), 700); }
   async saveNow() {
@@ -1450,7 +1460,7 @@ class App {
       routes: { items: p.routes || [], active: p.routes?.[0]?.id ?? null, brush: 'hand', sync: true }, show: { ...this.s.show, running: false }, kilterTab: 'test',
       board: { ...this.s.board, ledCount: Math.max(1024, p.ledCount || 0), leds: p.leds || [], scan: { ...this.s.board.scan, result: null, verify: null } },
       step: this.source.active ? 'align' : 'camera', mode: 'setup', saved: true, demo: false,
-      reg: { state: 'none', fromSaved: false, rmsCm: null, inliers: 0, at: 0 },
+      reg: { state: 'none', fromSaved: false, rmsCm: null, inliers: 0, at: 0 }, catalogBoard: this.catalog.describe(p.catalog),
     });
     this.source.setOrientation({ rotation: this.s.cam.rotation, mirror: this.s.cam.mirror });
     this.history.push(this._snap());

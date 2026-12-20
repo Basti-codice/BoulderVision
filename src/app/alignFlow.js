@@ -3,7 +3,7 @@
 // this file only drives camera, board and store. Corners are never touched unless the result passes every check.
 import { chromaGreen, spotSignal, findBlobs, windowSearch, ransacHomography, homographySign, wallCornersInImage } from '../cv/register.js';
 import { pickAnchors, spreadOrder, packFrames, inView } from '../board/alignplan.js';
-import { planBlinks, decodeBlinks, matchCandidates, MIN_GAP_CM } from '../board/identify.js';
+import { planBlinks, decodeBlinks, matchCandidates, mergeCandidates, MIN_GAP_CM } from '../board/identify.js';
 import { applyH, invert3, isValidQuad } from '../core/geometry.js';
 import { wallSize } from '../core/wall.js';
 import { getBoardProfile, setBoardProfile } from '../board/nicknames.js';
@@ -21,6 +21,8 @@ const DRIFT_WARN = 5;             // mean change of the dark frame (chroma level
 const QUICK_LEDS = 10;
 const QUICK_OK_CM = 3;            // median error of the quick check above which the full alignment runs
 
+/** Wall corners may lie outside the picture (a catalogue board adds a margin around its LEDs), but not absurdly far: that is a bad fit. */
+const cornersNear = (c, w, h) => c.every(([x, y]) => x > -0.6 * w && x < 1.6 * w && y > -0.6 * h && y < 1.6 * h);
 const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s.length ? s[s.length >> 1] : NaN; };
 
 export class AlignFlow {
@@ -127,7 +129,7 @@ export class AlignFlow {
       this.log({ ...rec, ...summary, corners: corners?.map((p) => p.map(Math.round)) });
       if (inl < MIN_INLIERS) throw new Error(`Only ${inl} LEDs agree (need ${MIN_INLIERS}). Keep the board free of people and try again.${drift > DRIFT_WARN ? ' The camera exposure changed during the alignment: lock it in the Camera step.' : ''}`);
       if (rmsCm > ACCEPT_RMS_CM) throw new Error(`The LEDs do not line up well enough (error ${rmsCm.toFixed(1)} cm). Check the camera picture and try again.${drift > DRIFT_WARN ? ' The camera exposure changed during the alignment.' : ''}`);
-      if (!corners || !isValidQuad(corners)) throw new Error('The alignment result is not plausible. Align the corners manually.');
+      if (!corners || !isValidQuad(corners) || !cornersNear(corners, w, h)) throw new Error('The alignment result is not plausible. Align the corners manually.');
       if (mirrored) app.setOrientation({ mirror: !app.s.cam.mirror });
       app.setCorners(corners, { fromAlign: true });
       const message = `Aligned with ${inl} LEDs (error ${rmsCm.toFixed(1)} cm)${mirrored ? ', picture mirrored' : ''}${drift > DRIFT_WARN ? ' - exposure moved, check the result' : ''}.`;
@@ -172,16 +174,21 @@ export class AlignFlow {
   }
 
   // ---------- recognition ----------
-  /** Saved profiles that have an LED map, as identify.js candidates. Part 2 adds catalogue boards to this list. */
+  /**
+   * Candidates for identify.js: catalogue boards of the connected board's brand (if board data is imported) plus saved profiles with
+   * an LED map. A profile of the same layout as a catalogue board folds into it (see mergeCandidates): the catalogue wins, the name stays.
+   */
   async candidates() {
-    const out = [];
-    for (const p of await profiles.ledMaps()) out.push({ key: p.id, name: p.name, leds: p.leds, pxPerCm: wallSize(p.wall?.wm || 3.6, p.wall?.hm || 3.6).pxPerCm });
-    return out;
+    const own = [];
+    for (const p of await profiles.ledMaps()) own.push({ key: p.id, name: p.name, leds: p.leds, pxPerCm: wallSize(p.wall?.wm || 3.6, p.wall?.hm || 3.6).pxPerCm });
+    const cat = this.app.catalog.candidates(this.app.s.board.name);
+    return cat.length ? mergeCandidates(own, cat) : own;
   }
 
   /** Blink a coded set of LEDs and find which candidate board shows it. Returns {status, best, matches, ...}. */
   async recognise() {
     const app = this.app, t0 = performance.now(), cands = await this.candidates();
+    this.cands = cands;
     if (!cands.length) return { status: 'none', message: 'No saved board has an LED map yet.' };
     const w = app.source.width, h = app.source.height, plan = planBlinks(cands), step = (message) => this._recog({ running: true, message });
     try {
@@ -230,8 +237,9 @@ export class AlignFlow {
       let key = this.rememberedProfile(), via = key ? 'remembered' : '';
       if (!key) {
         const res = await this.recognise();
+        if (res.status === 'match' && this._candidate(res.best.key)?.catalog) { this._recog({ running: false, status: 'match', message: '', choices: [] }); await this._enterCatalog(this._candidate(res.best.key), 'camera'); return; }
         if (res.status === 'match') { key = res.best.key; via = 'camera'; }
-        else if (res.status === 'ambiguous') { this._recog({ running: false, status: 'ambiguous', message: 'Two saved boards look the same. Which one is this?', choices: res.matches.map((m) => ({ key: m.key, name: m.name })) }); return; }
+        else if (res.status === 'ambiguous') { this._recog({ running: false, status: 'ambiguous', message: 'Several boards look the same from here. Which one is this?', choices: res.matches.map((m) => ({ key: m.key, name: m.name })) }); return; }
         else { this._recog({ running: false, status: 'none', message: 'Not recognised - set up manually.' }); a.toast('Not recognised - set up manually.'); return; }
       }
       this._recog({ running: false, status: 'match', message: '', choices: [] });
@@ -239,7 +247,37 @@ export class AlignFlow {
     });
   }
   /** Ambiguous result: the person picked one. */
-  pick(key) { return this.app._exclusive(async () => { this._recog({ running: false, status: 'match', message: '', choices: [] }); await this._enter(key, 'picked'); }); }
+  pick(key) {
+    return this.app._exclusive(async () => {
+      this._recog({ running: false, status: 'match', message: '', choices: [] });
+      const c = this._candidate(key);
+      if (c?.catalog) await this._enterCatalog(c, 'picked'); else await this._enter(key, 'picked');
+    });
+  }
+  _candidate(key) { return this.cands?.find((c) => c.key === key) || null; }
+
+  /** A catalogue board is the one in front of the camera (recognised, picked or chosen by hand): make it the profile, then align on its exact LED positions. */
+  async _enterCatalog(cand, via) {
+    const a = this.app;
+    await a.catalog.enter(cand.key, { profiles: cand.profiles || [] });
+    this.log({ catalog: cand.key, via, profile: a.s.profileName });
+    a.set({ step: 'board' });
+    const r = await this.run({ fromSaved: true });
+    if (r.ok) { this.remember(); this._recog({ message: `${a.s.profileName} - ready` }); } else this._recog({ status: 'idle', message: '' });
+    return r;
+  }
+  /** "Choose board manually": the person names the board model; no recognition, the same alignment follows. */
+  chooseBoard(key) {
+    const a = this.app;
+    if (!a.catalog.board(key)) return Promise.resolve();
+    return a._exclusive(async () => {
+      this.manual = false;
+      this._recog({ running: false, status: 'match', message: '', choices: [] });
+      this.cands = [{ key, catalog: true, profiles: [] }];
+      if (!this.ready) { await a.catalog.enter(key); a.set({ step: 'board' }); a.toast('Board set. Connect the board and start the camera, then press Align.'); return; }
+      await this._enterCatalog(this.cands[0], 'manual');
+    });
+  }
 
   async _enter(key, via) {
     const a = this.app;
