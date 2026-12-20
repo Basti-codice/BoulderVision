@@ -720,7 +720,7 @@ export function ledSignal(frame, dark, width, height, { mode = 'luma', pxPerCm =
 }
 
 /** Mean of `src` over a (2r+1)^2 box, edges clamped. Separable running sums: O(w*h). */
-function boxMean(src, w, h, r) {
+export function boxMean(src, w, h, r) {
   const tmp = new Float32Array(w * h), out = new Float32Array(w * h), n = 2 * r + 1;
   for (let y = 0; y < h; y++) {
     const o = y * w; let s = 0;

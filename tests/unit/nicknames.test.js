@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getNickname, setNickname, boardLabel, identifyPositions, resolveNickname, moveNickname, listNicknames, forgetNickname } from '../../src/board/nicknames.js';
+import { getBoardProfile, setBoardProfile, forgetBoardProfiles, serialOf, getNickname, setNickname, boardLabel, identifyPositions, resolveNickname, moveNickname, listNicknames, forgetNickname } from '../../src/board/nicknames.js';
 import { AuroraBoard, MockTransport, decodeStream, encodeColor } from '../../src/board/aurora.js';
 
 const mem = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)) }; };
@@ -72,4 +72,18 @@ test('unknown id: same-named saved boards are offered, never picked silently', (
   assert.deepEqual(listNicknames(st).map((b) => b.nick), ['Left', 'Middle', 'Right']);
   forgetNickname('a', st);
   assert.deepEqual(listNicknames(st).map((b) => [b.id, b.nick, b.name]), [['new', 'Middle', 'Kilter Board 751215'], ['c', 'Right', 'Kilter Board 751512']]);
+});
+
+test('profile per board: by device id, falling back to the serial in the Bluetooth name', () => {
+  const st = mem();
+  assert.equal(serialOf('Kilter Board#751215@3'), '751215'); assert.equal(serialOf('Kilter Board 751215'), '751215'); assert.equal(serialOf('Board'), '');
+  setBoardProfile('idA', 'Kilter Board#751215@3', 'p1', st);
+  assert.equal(getBoardProfile('idA', 'x', st), 'p1');
+  assert.equal(getBoardProfile('newId', 'Kilter Board#751215@3', st), 'p1');   // Chrome gave the board a new id
+  assert.equal(getBoardProfile('newId', 'Kilter Board#999999@3', st), '');
+  setBoardProfile('idB', 'Kilter Board', 'p2', st);                            // no serial: id only
+  assert.equal(getBoardProfile('idB', '', st), 'p2');
+  forgetBoardProfiles('p1', st);
+  assert.equal(getBoardProfile('idA', 'Kilter Board#751215@3', st), '');
+  assert.equal(getBoardProfile('idB', '', st), 'p2');
 });

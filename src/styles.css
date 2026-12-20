@@ -210,3 +210,15 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .dpad .nudge { font-size: 22px; padding: 0; touch-action: none; }
 .dpad .up { grid-area: 1 / 2; } .dpad .left { grid-area: 2 / 1; } .dpad .right { grid-area: 2 / 3; } .dpad .down { grid-area: 3 / 2; }
 .btn.ghost.on { color: var(--ok); border-color: var(--ok); }
+
+/* Kilter quick start: connect -> recognised -> Go live */
+.quick { display: flex; flex-direction: column; gap: 9px; }
+.quick .row.between { align-items: center; }
+.align-btn { display: flex; flex-direction: column; gap: 6px; }
+.phone .quick .btn.big, .phone .align-btn .btn.big { min-height: 56px; font-size: 16px; }
+/* board data card (import of the board pack) and catalogue extras */
+.dropzone { border-style: dashed; border-color: var(--line2); } .dropzone.over { border-color: var(--accent, #38bdf8); background: rgba(56,189,248,.1); }
+.dropzone .drop-hint { text-align: center; color: var(--muted); font-size: 12px; padding: 14px 6px; border: 1px dashed var(--line2); border-radius: 8px; }
+@media (pointer: coarse) { .dropzone .drop-hint { display: none; } }
+.size-list { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; } .size-list .btn { display: flex; justify-content: space-between; min-height: 40px; align-items: center; } .size-list small { color: var(--muted); }
+.sets { display: flex; flex-direction: column; gap: 6px; align-items: center; } .chip-btn { background: var(--panel2); border: 1px solid var(--line2); color: inherit; border-radius: 999px; padding: 6px 12px; cursor: pointer; min-height: 32px; } .set-list { display: flex; flex-direction: column; gap: 4px; align-self: stretch; }

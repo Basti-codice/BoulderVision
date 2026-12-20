@@ -74,3 +74,29 @@ export function identifyPositions(leds = [], range = 1024, stride = 4, perCorner
   for (let p = 0; p < Math.min(range, 4096); p += stride) out.push(p);
   return out;
 }
+
+// ---------- which saved profile (wall setup) belongs to which board ----------
+const PKEY = 'bv.boardProfiles';
+const readP = (storage) => { try { const v = JSON.parse(storage?.getItem(PKEY) || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
+
+/** The serial in a Bluetooth name such as "Kilter Board#751215@3" or "Kilter Board 751215" ('' when there is none). */
+export function serialOf(name = '') { const m = /#\s*(\d{4,})/.exec(name) || /(\d{5,})/.exec(name); return m ? m[1] : ''; }
+
+/** Profile id remembered for this board: by device id first, else by the serial in its name (survives a new device id). */
+export function getBoardProfile(id, name = '', storage = globalThis.localStorage) {
+  const all = readP(storage), s = serialOf(name);
+  return (id && all[`id:${id}`]) || (s && all[`serial:${s}`]) || '';
+}
+/** Remember `profileId` for this board under both keys. */
+export function setBoardProfile(id, name, profileId, storage = globalThis.localStorage) {
+  const all = readP(storage), s = serialOf(name);
+  if (id) all[`id:${id}`] = profileId;
+  if (s) all[`serial:${s}`] = profileId;
+  try { storage?.setItem(PKEY, JSON.stringify(all)); } catch { /* private mode: remembered for this session only */ }
+}
+/** Forget every board that pointed at this profile (profile deleted). */
+export function forgetBoardProfiles(profileId, storage = globalThis.localStorage) {
+  const all = readP(storage);
+  for (const k of Object.keys(all)) if (all[k] === profileId) delete all[k];
+  try { storage?.setItem(PKEY, JSON.stringify(all)); } catch { /* ignore */ }
+}

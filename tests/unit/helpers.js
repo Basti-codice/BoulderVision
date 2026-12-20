@@ -39,3 +39,16 @@ export function gridHolds({ cols = 14, rows = 14, w = 1000, h = 1000, seed = 5, 
   }
   return out;
 }
+
+/** Signal image with gaussian glows (sigma px) at the given points, plus noise. */
+export function glowImage(w, h, spots, { sigma = 4, noise = 2, seed = 1 } = {}) {
+  const r = rng(seed), img = new Float32Array(w * h);
+  for (let i = 0; i < img.length; i++) img[i] = Math.max(0, gauss(r) * noise);
+  for (const s of spots) {
+    const sg = s.sigma ?? sigma, R = Math.ceil(sg * 3.2), a = s.amp ?? 150;
+    for (let y = Math.max(0, Math.round(s.y) - R); y <= Math.min(h - 1, Math.round(s.y) + R); y++) for (let x = Math.max(0, Math.round(s.x) - R); x <= Math.min(w - 1, Math.round(s.x) + R); x++) {
+      img[y * w + x] += a * Math.exp(-((x - s.x) ** 2 + (y - s.y) ** 2) / (2 * sg * sg));
+    }
+  }
+  return img;
+}

@@ -59,6 +59,17 @@ while tracking. The browser is asked to keep the stored profiles (`navigator.sto
 Profiles (one per board) store corners, holds and the LED map in IndexedDB. For a new session with the same board
 you only re-mark the corners (or use **Auto-align with LEDs**) and go live.
 
+## Board data (no LED scan needed)
+
+For Kilter, Tension and similar Aurora boards the geometry of every standard size is known. Import a **board pack**
+(`boulder-boards.bvboards.json`, built by `tools/build-board-pack.py`) once in the Board step (card "Board data", also in the
+profile menu): drop it on the card (PC) or use the file button (phone). It is kept in its own IndexedDB (`bv-catalog`), never
+in the repo (board data belongs to its owners; `*.bvboards.json` is in `.gitignore`). Then **Recognise this board** blinks a
+coded pattern of 24 LEDs, the camera reads it and the app finds which catalogue board (or saved profile) it is, creates the
+profile (holds = one circle per LED hole, sets selectable, holds can be marked missing by tapping), aligns on the exact LED
+positions and offers **Go live**. The wall rectangle is the box around all LED holes plus 20 cm left/right/top and 10 cm bottom,
+so it can reach beyond the camera picture. "Choose board manually" does the same without recognition.
+
 ## How the LED scan works
 
 The light of an LED is a ring around the whole hold, so the scan measures brightness **per detected hold** (`src/cv/ledmap.js`):
@@ -172,7 +183,7 @@ Before using it on a real board, go through [docs/HARDWARE-CHECKLIST.md](docs/HA
 ```
 src/core      geometry, camera sources, WebGL warp, filters, contact logic
 src/cv        hold detection, LED calibration
-src/board     Aurora protocol + Bluetooth/mock transports
+src/board     Aurora protocol + Bluetooth/mock transports, catalogue model (catalog.js), recognition (identify.js)
 src/pose      MediaPipe wrapper, landmarks -> limb points
 src/outputs   WebSocket / Serial / board sinks, session recorder
 src/sim       demo wall, LED board and climber

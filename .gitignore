@@ -3,3 +3,10 @@ dist/
 *.log
 .DS_Store
 e2e-shots/
+
+# Board data (board packs, catalogue databases): never commit, the data belongs to its owners
+*.bvboards.json
+*.sqlite
+*.sqlite3
+*.db
+*.bvprofile.json

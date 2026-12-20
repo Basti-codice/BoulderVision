@@ -15,6 +15,8 @@ void main(){
   vec3 w = toWall*vec3(o,1.); vec2 wp = w.xy/w.z;
   if(wp.x<0.||wp.y<0.||wp.x>wall_px.x||wp.y>wall_px.y){ gl_FragColor = vec4(0.); return; }
   vec3 s = M*vec3(o,1.); vec2 sp = s.xy/s.z;
+  // wall corners may lie outside the camera picture (catalogue boards add a margin around the LEDs): transparent there, no smeared edge pixels
+  if(sp.x<0.||sp.y<0.||sp.x>src_px.x||sp.y>src_px.y){ gl_FragColor = vec4(0.); return; }
   gl_FragColor = vec4(texture2D(tex, sp/src_px).rgb, 1.);
 }`;
 
@@ -81,6 +83,7 @@ export function warpCPU(src, H_img2wall, RW, RH) {
   if (!Hi) return { data: out, width: RW, height: RH };
   for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++) {
     const w = Hi[6] * x + Hi[7] * y + Hi[8], sx = (Hi[0] * x + Hi[1] * y + Hi[2]) / w, sy = (Hi[3] * x + Hi[4] * y + Hi[5]) / w;
+    if (!(sx >= 0 && sy >= 0 && sx <= sw && sy <= sh)) continue; // outside the picture (corner beyond the frame): transparent black
     const x0 = Math.max(0, Math.min(sw - 2, Math.floor(sx))), y0 = Math.max(0, Math.min(sh - 2, Math.floor(sy)));
     const fx = Math.max(0, Math.min(1, sx - x0)), fy = Math.max(0, Math.min(1, sy - y0)), i = (y * RW + x) * 4;
     const a = (y0 * sw + x0) * 4, b = a + 4, c = a + sw * 4, d = c + 4;

@@ -1,7 +1,7 @@
 import { html, render } from 'htm/preact';
 import { useState, useEffect, useRef } from 'preact/hooks';
 import { app, store } from '../app/controller.js';
-import { S, Section, Btn, Slider, Seg } from './kit.js';
+import { S, Section, Btn, Slider, Seg, RealignBtn } from './kit.js';
 import { ResponseMenu } from './response.js';
 import { GamesPanel, GamesRight, GameHud } from './games.js';
 import { isLiveMode } from '../app/modes.js';
@@ -16,6 +16,15 @@ const STEPS = [
   { id: 'camera', label: 'Camera' }, { id: 'align', label: 'Align' }, { id: 'holds', label: 'Holds' },
   { id: 'board', label: 'Board', kilter: true }, { id: 'ready', label: 'Go live' },
 ];
+
+/** Step order. Kilter on a phone connects the board right after the camera: the app recognises it and aligns itself, so Align and Holds are usually already done. */
+const stepList = (st) => {
+  const list = STEPS.filter((s) => !s.kilter || st.kilter);
+  if (!(st.kilter && st.device.id === 'mobile')) return list;
+  const by = Object.fromEntries(list.map((s) => [s.id, s]));
+  return ['camera', 'board', 'align', 'holds', 'ready'].map((id) => by[id]);
+};
+const nextStep = (st, id) => { const l = stepList(st), i = l.findIndex((s) => s.id === id); return (l[i + 1] || l[i]).id; };
 
 /** Text/number field that keeps what you type; the value is applied on Enter or when the field loses focus. */
 function EditField({ value, onCommit, type = 'text', ...rest }) {
@@ -66,6 +75,7 @@ function ProfileMenu() {
     ${open && html`<div class="menu">
       <label class="field"><span>Board name</span><${EditField} value=${st.profileName} onCommit=${(v) => app.renameProfile(v)} /></label>
       <div class="menu-list">${st.profiles.map((p) => html`<div class=${`menu-item ${p.id === st.profileId ? 'on' : ''}`}><button onClick=${() => { app.loadProfile(p.id); setOpen(false); }}>${p.name}<small>${p.holdCount || 0} holds</small></button>${st.profiles.length > 1 && html`<button class="x" title="Delete" onClick=${() => confirm(`Delete "${p.name}"?`) && app.deleteProfile(p.id)}>✕</button>`}</div>`)}</div>
+      <${BoardDataCard} compact=${true} />
       <div class="menu-actions">
         <${Btn} onClick=${() => { app.newProfile('New wall'); setOpen(false); }}>New board<//>
         <${Btn} onClick=${() => app.exportProfileFile()}>Export<//>
@@ -79,13 +89,14 @@ function ProfileMenu() {
 function Stepper() {
   const st = S((s) => s);
   const nHolds = st.holds.filter((h) => !h.ghost).length;
+  const saved = st.reg.state === 'aligned' && st.reg.fromSaved; // set up from a saved board: nothing left to do in Align and Holds
   const done = { camera: st.cam.status === 'on', align: !!st.corners && st.cam.status === 'on', holds: nHolds > 0, board: st.board.leds.length > 0, ready: false };
-  const meta = { camera: st.cam.status === 'on' ? st.cam.label.slice(0, 22) : 'choose source', align: st.corners ? `${st.wall.wm}×${st.wall.hm} m` : 'mark corners', holds: nHolds ? `${nHolds} holds` : 'detect', board: st.board.leds.length ? `${st.board.leds.length} LEDs` : st.board.state === 'connected' ? 'scan LEDs' : 'connect', ready: 'start' };
-  const steps = STEPS.filter((s) => !s.kilter || st.kilter);
+  const meta = { camera: st.cam.status === 'on' ? st.cam.label.slice(0, 22) : 'choose source', align: saved ? 'from saved board' : st.reg.state === 'aligned' ? `LEDs, ${st.reg.rmsCm.toFixed(1)} cm` : st.corners ? `${st.wall.wm}×${st.wall.hm} m` : 'mark corners', holds: saved && nHolds ? 'from saved board' : nHolds ? `${nHolds} holds` : 'detect', board: st.board.leds.length ? `${st.board.leds.length} LEDs` : st.board.state === 'connected' ? 'scan LEDs' : 'connect', ready: 'start' };
+  const steps = stepList(st);
   return html`<nav class="steps">${steps.map((s, i) => html`<button class=${`step ${st.step === s.id && st.mode === 'setup' ? 'on' : ''} ${done[s.id] ? 'done' : ''}`} onClick=${() => app.goStep(s.id)}><span class="num">${done[s.id] ? '✓' : i + 1}</span><span class="lbl"><b>${s.label}</b><small>${meta[s.id]}</small></span></button>`)}</nav>`;
 }
 
-function NextBtn({ to, label = 'Continue', disabled }) { return html`<${Btn} kind="primary wide" disabled=${disabled} onClick=${() => app.goStep(to)}>${label} →<//>`; }
+function NextBtn({ to, from, label = 'Continue', disabled }) { const st = S((s) => s); return html`<${Btn} kind="primary wide" disabled=${disabled} onClick=${() => app.goStep(to || nextStep(st, from))}>${label} →<//>`; }
 
 function CameraStep() {
   const st = S((s) => s);
@@ -119,7 +130,7 @@ function CameraStep() {
       ${cam.lockMsg && html`<p class="hint">${cam.lockMsg}</p>`}
       <p class="hint">Put the tripod in front of the wall so the whole board is in view. Straight-on is best, but slightly off-centre is fine: the next step straightens it.</p>
     <//>`}
-    <${NextBtn} to="align" disabled=${cam.status !== 'on'} />
+    <${NextBtn} from="camera" disabled=${cam.status !== 'on'} />
   </div>`;
 }
 
@@ -149,6 +160,10 @@ function AlignStep() {
   useEffect(() => { setW(st.wall.wm); setH(st.wall.hm); }, [st.wall.wm, st.wall.hm, st.profileId]);
   const canAuto = st.kilter && st.board.leds.length >= 8 && st.board.state === 'connected';
   return html`<div class="step-body">
+    ${st.kilter && html`<${Section} title="Align with the board LEDs" hint="Flashes known LEDs, finds them in the camera picture and sets the corners itself. No dragging. Needs a finished LED scan; keep people out of the way for a few seconds.">
+      <${AlignButton} />
+      ${!canAuto && html`<p class="hint">${st.board.state !== 'connected' ? 'Connect the board first (Board step).' : 'Scan the LEDs first (Board step).'}</p>`}
+    <//>`}
     <${Section} title="Mark the wall corners" hint="Drag the four handles onto the corners of the climbing surface. Zoom with the wheel. Hold the handle for a magnified loupe; the arrow pad below (or the arrow keys) nudges the selected corner. The small preview shows the straightened wall: the grid lines should run exactly along rows and columns of holds.">
       <div class="row"><${Btn} onClick=${() => app.setCorners(app.defaultCorners())}>Reset corners<//><${Btn} kind=${st.ui.grid ? 'active' : ''} onClick=${() => app.setUi({ grid: !st.ui.grid })}>Grid<//></div>
     <//>
@@ -162,11 +177,7 @@ function AlignStep() {
       </div>
       <div class="row"><${Btn} onClick=${() => app.setWall({ wm: 3.6, hm: 3.6 })}>12×12 ft<//><${Btn} onClick=${() => app.setWall({ wm: 2.4, hm: 3.6 })}>8×12 ft<//><${Btn} onClick=${() => app.setWall({ wm: 3, hm: 3 })}>3×3 m<//></div>
     <//>
-    ${st.kilter && html`<${Section} title="Auto-align with LEDs" hint="Quick re-setup: flashes a few known LEDs and computes the corners itself. Needs a finished LED scan.">
-      <${Btn} disabled=${!canAuto || st.board.align.running || st.board.scan.running} onClick=${() => app.autoAlign()}>${st.board.align.running ? 'Aligning…' : 'Align automatically'}<//>
-      ${st.board.align.message && html`<p class="hint">${st.board.align.message}</p>`}
-    <//>`}
-    <${NextBtn} to="holds" disabled=${!st.corners} />
+    <${NextBtn} from="align" disabled=${!st.corners} />
   </div>`;
 }
 
@@ -198,7 +209,7 @@ function HoldsStep() {
       <p class="hint">Numbers always run without gaps up to ${n ? n - 1 + st.numberStart : '–'}.</p>
       <label class="check"><input type="checkbox" checked=${st.ui.labels} onChange=${(e) => app.setUi({ labels: e.target.checked })} /><span>Show numbers</span></label>
     <//>
-    <${NextBtn} to=${st.kilter ? 'board' : 'ready'} disabled=${!n} />
+    <${NextBtn} from="holds" disabled=${!n} />
     <${ExportCard} />
   </div>`;
 }
@@ -294,6 +305,87 @@ function SavedBoards() {
   </div>`;
 }
 
+/** One big tap: LEDs blink, the app finds them in the camera picture and sets the corners. */
+function AlignButton({ label = 'Align with LEDs' }) {
+  const st = S((s) => s), b = st.board, al = b.align;
+  const can = b.state === 'connected' && b.leds.length >= 8 && st.cam.status === 'on' && st.cam.kind !== 'image';
+  return html`<div class="align-btn"><${Btn} kind="primary wide big" disabled=${!can || al.running || b.scan.running || b.recog.running} onClick=${() => app.autoAlign()}>${al.running ? 'Aligning…' : label}<//>
+    ${al.message && html`<p class=${`hint center ${al.ok === false ? 'warn-t' : al.ok ? 'ok-t' : ''}`}>${al.message}</p>`}</div>`;
+}
+
+
+// ---------- board data (the imported board pack) and catalogue boards ----------
+const fmtDate = (v) => { const d = new Date(v); return Number.isNaN(+d) ? '' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }); };
+
+/** Pick a board model by hand: product, then size. For boards that are not recognised but are standard ones. */
+function ManualPick() {
+  const st = S((s) => s), [open, setOpen] = useState(false), [prod, setProd] = useState('');
+  const list = app.catalog.products(st.board.name), cur = list.find((p) => p.id === prod) || list[0], can = st.cam.status === 'on' && st.cam.kind !== 'image' && st.board.state === 'connected';
+  if (!open) return html`<${Btn} kind="wide" onClick=${() => setOpen(true)}>Choose board manually<//>`;
+  return html`<div class="card manual-pick"><b>Which board is it?</b>
+    <label class="field"><span>Model</span><select value=${cur.id} onChange=${(e) => setProd(e.target.value)}>${list.map((p) => html`<option value=${p.id}>${p.brand === p.name.split(' ')[0] ? p.name : `${p.brand} ${p.name}`}</option>`)}</select></label>
+    <div class="size-list">${cur.boards.map((b) => html`<button class="btn" disabled=${st.board.align.running || st.board.recog.running} onClick=${() => { setOpen(false); app.align.chooseBoard(b.key); }}>${b.title.replace(cur.name, '').trim() || b.title}<small>${b.leds} LEDs</small></button>`)}</div>
+    ${!can && html`<p class="hint">The board is set up right away. Connect the board and start the camera to align it.</p>`}
+    <button class="linkbtn" onClick=${() => setOpen(false)}>Cancel</button></div>`;
+}
+
+/**
+ * Import card. PC: drop the file anywhere on the card. Phone: the file button (Android may call the file application/json or
+ * octet-stream, so no MIME filter beyond the extensions: the content is checked, not the name).
+ */
+function BoardDataCard({ compact = false }) {
+  const st = S((s) => s), pk = st.pack, [over, setOver] = useState(false), ref = useRef();
+  const take = (f) => { if (f) app.catalog.importFile(f); };
+  const has = !!pk.summary;
+  return html`<div class=${`card dropzone ${over ? 'over' : ''}`} data-testid="board-data"
+      onDragOver=${(e) => { e.preventDefault(); setOver(true); }} onDragLeave=${() => setOver(false)} onDrop=${(e) => { e.preventDefault(); setOver(false); take(e.dataTransfer?.files?.[0]); }}>
+    <b>Board data</b>
+    ${has ? html`<div class="ok-t">${pk.summary.line}</div><small class="hint">${[pk.importedAt && `imported ${fmtDate(pk.importedAt)}`, pk.summary.builtAt && `data from ${fmtDate(pk.summary.builtAt)}`].filter(Boolean).join(' · ')}</small>`
+      : html`<p class="hint">With board data the app recognises any Kilter or Tension board by itself, without scanning it. Import the file "boulder-boards.bvboards.json" once.</p>`}
+    ${pk.message && html`<div class="note ok">${pk.message}</div>`}${pk.error && html`<div class="note bad">${pk.error}</div>`}
+    ${!compact && html`<div class="drop-hint">Drop the file here</div>`}
+    <${Btn} kind=${has ? 'wide' : 'primary wide'} disabled=${pk.busy} onClick=${() => ref.current.click()}>${pk.busy ? 'Reading…' : has ? 'Replace file…' : 'Choose file…'}<//>
+    <input ref=${ref} type="file" accept=".json,.bvboards.json,application/json,application/octet-stream,text/plain" hidden data-testid="board-data-file" onChange=${(e) => { take(e.target.files[0]); e.target.value = ''; }} />
+    ${has && !compact && html`<${ManualPick} />`}
+    ${has && html`<div class="row between"><span></span><button class="linkbtn" onClick=${() => confirm('Remove the board data? Saved boards stay.') && app.catalog.remove()}>Remove board data</button></div>`}
+  </div>`;
+}
+
+/** Sets of the catalogue board in use (Mainline, Auxiliary, ...): one tap opens the list, one tap per set. */
+function SetsChip({ cb }) {
+  const [open, setOpen] = useState(false), names = cb.setList.filter((x) => x.on).map((x) => x.name);
+  if (!cb.setList.length) return null;
+  return html`<div class="sets"><button class="chip-btn" onClick=${() => setOpen(!open)}>Sets: ${cb.setList.every((x) => x.on) ? 'all' : names.join(' + ')} ▾</button>
+    ${open && html`<div class="set-list">${cb.setList.map((x) => html`<label class="check"><input type="checkbox" checked=${x.on} disabled=${x.on && names.length === 1} onChange=${() => app.catalog.toggleSet(x.id)} /><span>${x.name}</span></label>`)}
+      <p class="hint">Holds of sets that are switched off are ignored. Tap a hold in the Holds step to mark it missing.</p></div>`}</div>`;
+}
+
+/**
+ * Top of the Board step in Kilter mode: connect -> the app recognises the board and aligns the camera by itself -> Go live.
+ * Anything that does not work lands in the normal manual steps with a clear message.
+ */
+function QuickStart() {
+  const st = S((s) => s), b = st.board, rc = b.recog, rg = st.reg, connected = b.state === 'connected';
+  const n = st.holds.filter((h) => !h.ghost).length, camOn = st.cam.status === 'on' && st.cam.kind !== 'image';
+  const aligned = connected && rg.state === 'aligned' && n > 0, haveLeds = b.leds.length >= 8;
+  const nextManual = nextStep(st, 'board'), cb = st.catalogBoard;
+  return html`<div class="quick">
+    ${!camOn && html`<div class="note warn">Start the camera first (Camera step): the board is found with the camera.</div>`}
+    ${connected && rc.running && html`<div class="note"><b>${rc.message}</b></div>`}
+    ${rc.status === 'ambiguous' && html`<div class="note warn">${rc.message}<div class="row">${rc.choices.map((c) => html`<${Btn} kind="primary" onClick=${() => app.align.pick(c.key)}>${c.name}<//>`)}</div></div>`}
+    ${rc.status === 'none' && html`<div class="note warn">${rc.message}</div>`}
+    ${aligned && html`<${Btn} kind="primary wide big" onClick=${() => app.goLive()}>Go live<//>
+      ${cb ? html`<p class="hint center"><b>${cb.title}</b> · ${cb.ledCount} LEDs · aligned on ${rg.inliers} LEDs, error ${rg.rmsCm.toFixed(1)} cm<br/>${st.profileName}</p><${SetsChip} cb=${cb} />`
+        : html`<p class="hint center">${st.profileName} · ${rg.fromSaved ? 'from saved board · ' : ''}aligned with ${rg.inliers} LEDs (error ${rg.rmsCm.toFixed(1)} cm)</p>`}
+      ${b.align.running && html`<p class="hint center">${b.align.message}</p>`}`}
+    ${connected && !aligned && !rc.running && haveLeds && html`<${AlignButton} />`}
+    ${connected && !aligned && !rc.running && !haveLeds && html`<${Btn} kind="primary wide big" disabled=${!camOn || b.scan.running} onClick=${() => app.align.autoSetup()}>Recognise this board<//>`}
+    ${connected && !aligned && !rc.running && !st.pack.summary && st.pack.ready && html`<p class="hint center">Import board data (below) to recognise any Kilter or Tension board.</p>`}
+    ${b.align.running && !aligned && html`<p class="hint center">${b.align.message}</p>`}
+    ${connected && (aligned || haveLeds || rc.status === 'none') && html`<div class="row between"><button class="linkbtn" onClick=${() => app.goStep(aligned ? 'align' : nextManual)}>Set up manually</button>${aligned && html`<${RealignBtn} label="Align again" />`}</div>`}
+  </div>`;
+}
+
 function BoardStep() {
   const st = S((s) => s);
   const b = st.board, sc = b.scan, connected = b.state === 'connected', res = sc.result;
@@ -303,6 +395,8 @@ function BoardStep() {
     <${Section} title="Connection">
       <div class="card row between"><div><${Dot} state=${connected ? 'ok' : b.state === 'connecting' ? 'warn' : 'off'} /> ${connected ? boardLabel(b.nick, b.name) : b.state === 'connecting' ? 'Connecting…' : 'Not connected'}</div>
       ${connected ? html`<${Btn} onClick=${() => app.disconnectBoard()}>Disconnect<//>` : html`<${Btn} kind="primary" onClick=${() => app.connectBoard()}>Connect board<//>`}</div>
+      ${st.kilter && html`<${QuickStart} />`}
+      ${st.kilter && html`<${BoardDataCard} />`}
       ${connected && html`<${BoardIdentity} />`}
       <${SavedBoards} />
     <//>
@@ -330,7 +424,7 @@ function BoardStep() {
       ${st.kilterTab === 'show' && html`<${ShowPanel} />`}
     <//>
     <${ExportCard} />
-    <${NextBtn} to="ready" />
+    <${NextBtn} from="board" />
   </div>`;
 }
 
@@ -347,7 +441,9 @@ function ReadyStep() {
   return html`<div class="step-body">
     <${Section} title="Ready check">${items.map((i) => html`<div class="check-row"><${Dot} state=${i.ok ? 'ok' : i.soft ? 'warn' : 'bad'} /><div><b>${i.t}</b><small>${i.d}</small></div></div>`)}<//>
     <p class="hint">Only one person at a time is tracked. Stand clear of the wall until the skeleton locks on, then climb.</p>
-    <${Btn} kind="primary wide big" disabled=${!ready} onClick=${() => app.startLive()}>Start live tracking<//>
+    <${Btn} kind="primary wide big" disabled=${!ready} onClick=${() => app.goLive()}>Start live tracking<//>
+    ${st.kilter && st.board.state === 'connected' && st.board.leds.length >= 8 && html`<label class="check"><input type="checkbox" checked=${st.quickCheck} onChange=${(e) => app.setQuickCheck(e.target.checked)} /><span>Check the alignment first (about 3 s)</span></label><${RealignBtn} />
+      ${st.board.align.running && html`<p class="hint center">${st.board.align.message}</p>`}`}
     <${ExportCard} />
   </div>`;
 }
@@ -359,6 +455,7 @@ function LivePanel() {
   return html`<div class="step-body">
     ${l.running || l.loading ? html`<${Btn} kind="danger wide big" onClick=${() => app.stopLive()}>${l.loading ? 'Loading model…' : 'Stop'}<//>` : html`<${Btn} kind="primary wide big" onClick=${() => app.startLive()}>Start again<//><${Btn} kind="wide" onClick=${() => app.leaveLive()}>Back to setup<//>`}
     ${l.running && html`<div class=${`note ${l.person ? 'ok' : 'warn'}`}>${l.person ? 'Climber tracked' : 'No climber detected'}</div>`}
+    ${st.kilter && connected && st.board.leds.length >= 8 && html`<${RealignBtn} />`}
     ${l.error && html`<div class="note bad">${l.error}</div>`}
     <${Section} title="Tracking">
       <label class="field"><span>Pose model</span><select value=${l.variant} onChange=${(e) => app.setVariant(e.target.value)} disabled=${st.demo}><option value="auto">Auto (best that runs smoothly)</option><option value="heavy">Heavy · most accurate</option><option value="full">Full · balanced</option><option value="lite">Lite · fastest</option></select></label>
@@ -388,8 +485,9 @@ function Inspector() {
   return html`<div class="step-body">
     ${st.step === 'holds' && html`<${Section} title="Selected hold">
       ${h ? html`<div class="card"><div class="kv"><span>Number</span><b>${h.label ?? '–'}</b></div><div class="kv"><span>Size</span><b>${(h.diaCm || 0).toFixed(1)} cm</b></div>${h.led != null && html`<div class="kv"><span>LED</span><b>${h.led}</b></div>`}<div class="kv"><span>Origin</span><b>${h.ghost ? 'LED only' : h.source}</b></div></div>
-        <div class="row"><${Btn} onClick=${() => app.scaleHold(h.id, 1.1)}>Grow<//><${Btn} onClick=${() => app.scaleHold(h.id, 0.9)}>Shrink<//><${Btn} kind="danger" onClick=${() => app.removeIds([h.id])}>Delete<//></div>
-        ${h.ghost && html`<${Btn} kind="wide" onClick=${() => app.setHoldGhost(h.id, false)}>Treat as a hold<//>`}` : html`<p class="hint">Nothing selected.</p>`}
+        ${h.source === 'catalog' ? html`<${Btn} kind="wide" onClick=${() => app.catalog.toggleMissing(h.id)}>${st.catalogBoard?.missing.includes(h.hole) ? 'Hold is there again' : 'No hold here (missing)'}<//><p class="hint">Tapping a hold toggles this. The LED stays usable for alignment.</p>`
+        : html`<div class="row"><${Btn} onClick=${() => app.scaleHold(h.id, 1.1)}>Grow<//><${Btn} onClick=${() => app.scaleHold(h.id, 0.9)}>Shrink<//><${Btn} kind="danger" onClick=${() => app.removeIds([h.id])}>Delete<//></div>
+        ${h.ghost && html`<${Btn} kind="wide" onClick=${() => app.setHoldGhost(h.id, false)}>Treat as a hold<//>`}`}` : html`<p class="hint">Nothing selected.</p>`}
     <//>`}
     <${Section} title="Overview"><div class="card"><div class="kv"><span>Holds</span><b>${holds.length}</b></div><div class="kv"><span>Auto-detected</span><b>${auto}</b></div><div class="kv"><span>Added / edited</span><b>${holds.length - auto}</b></div>${st.kilter && html`<div class="kv"><span>With LED</span><b>${holds.filter((x) => x.led != null).length}</b></div>`}</div><//>
     ${st.step === 'holds' && html`<div class="legend col"><span><i style="background:#38bdf8"></i>detected</span><span><i style="background:#a3e635"></i>added / edited</span>${st.kilter && html`<span><i class="dash"></i>LED without hold</span>`}</div><p class="hint">Wheel: zoom · Right-drag or Space-drag: pan · Double-click: fit.</p>`}
